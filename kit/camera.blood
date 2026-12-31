@@ -1,0 +1,416 @@
+/// The camera and the rooms it dives into. Perspective is the kit's own: a room sits `depth`
+/// behind its layer, so flying forward grows the layer until it dissolves and the room is life size.
+namespace explain
+
+/// Distance from the page at which things are life size.
+pub const FOCAL: f32 = 700.0
+/// Depth of a room behind its layer.
+pub const ROOM_DEPTH: f32 = 1400.0
+
+/// (`x`, `y`) is the world point at the center of the page; `z` is how far the camera has flown in.
+/// The resting view, `Cam {}`, shows world points at the same page points.
+@derive(Copy)
+pub struct Cam { pub x: f32 = 480.0, pub y: f32 = 270.0, pub z: f32 = 0.0 }
+
+/// The camera that shows world point (`x`, `y`) in the center at `scale` (1 is life size).
+pub fn Cam.at_scale(x: f32, y: f32, scale: f32) -> Cam { Cam { x, y, z: FOCAL * (1.0 - 1.0 / scale) } }
+
+/// One camera move. `pan` and `fly` are the parts of `at..at + dur` in which (x, y) and z travel.
+@derive(Copy)
+pub struct Move { pub at: u64, pub dur: u64, pub to: Cam, pub pan: [f32; 2] = [0.0, 1.0], pub fly: [f32; 2] = [0.0, 1.0] }
+
+pub struct Camera {
+    pub start: Cam = Cam {}
+    pub moves: Vec<Move> = []
+    /// Set to leave the scene through a box in it: see `Into`.
+    pub exit: Option<Into> = .None
+}
+
+priv fn part(t: u64, m: Move, w: [f32; 2]) -> f32 {
+    if t <= m.at { return 0.0 }
+    bloodshot.smoother(ui.clamp01(((t - m.at).to_f32() / m.dur.to_f32() - w[0]) / (w[1] - w[0])))
+}
+
+/// Glides to `to`. Moves run one after another; an overlapping one waits for the last to land.
+pub fn Camera.glide(mut c: Camera, at: u64, dur_ms: u64, to: Cam) -> u64 {
+    c.push(Move { at, dur: bloodshot.ms(dur_ms), to })
+}
+
+priv fn Camera.push(mut c: Camera, m: Move) -> u64 {
+    let n = c.moves.len()
+    let free = if n == 0 { 0 } else { c.moves[n - 1].at + c.moves[n - 1].dur }
+    let at = std.num.max<u64>(m.at, free)
+    c.moves.push(Move { at, ..m })
+    at + m.dur
+}
+
+pub fn Camera.at(c: Camera, t: u64) -> Cam {
+    let now = c.start
+    for i in 0..c.moves.len() {
+        let m = c.moves[i]
+        if t <= m.at { break }
+        let (a, b) = (part(t, m, m.pan), part(t, m, m.fly))
+        now = Cam { x: now.x + (m.to.x - now.x) * a, y: now.y + (m.to.y - now.y) * a, z: now.z + (m.to.z - now.z) * b }
+    }
+    now
+}
+
+/// The move under way at `t`, or `NONE`.
+priv fn Camera.move_at(c: Camera, t: u64) -> u64 {
+    for i in 0..c.moves.len() {
+        if t > c.moves[i].at && t < c.moves[i].at + c.moves[i].dur { return i }
+    }
+    NONE
+}
+
+/// Where `depth` points land on the page for camera `cam`. Blank once the camera has passed them.
+priv fn Cam.pen(cam: Cam, depth: f32) -> Pen {
+    let away = FOCAL + depth - cam.z
+    if away < FOCAL * 0.05 { return Pen { alpha: 0.0 } }
+    let scale = FOCAL / away
+    Pen { x: 480.0 - cam.x * scale, y: 270.0 - cam.y * scale, scale }
+}
+
+/// Where world points `depth` behind the page are at `t`. To draw them, use `open`.
+pub fn Camera.pen(c: Camera, t: u64, depth: f32 = 0.0) -> Pen {
+    let p = c.at(t).pen(depth)
+    match c.exit { .Some(e) => p.under(e.leave(t)), .None => p }
+}
+
+/// `p` seen through `q`, which moves the page itself.
+priv fn Pen.under(p: Pen, q: Pen) -> Pen { Pen { x: q.x + p.x * q.scale, y: q.y + p.y * q.scale, scale: p.scale * q.scale, alpha: p.alpha * q.alpha, ..p } }
+
+/// Starts drawing the world: use the pen for everything at this depth, then call `explain.close`.
+/// While the camera zooms, the drawing is held still at the nearest resting view and one layer scales
+/// it, because text that changes size every frame shimmers. Draw the page's own header, chip and
+/// footer outside: layers composite above everything that is in none. `alpha` fades the whole group
+/// as one picture; pass a `Visit` fade here rather than to each piece. At most 64 layers a frame.
+pub fn Camera.open(c: Camera, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64, alpha: f32 = 1.0) -> Pen {
+    c.open_at(mut stage, v, t, Room { x: 480.0, y: 270.0, depth: 0.0 }, alpha)
+}
+
+/// `Camera.open` for a room's contents.
+pub fn Room.open(r: Room, c: Camera, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64, alpha: f32 = 1.0) -> Pen {
+    c.open_at(mut stage, v, t, r, alpha)
+}
+
+/// Starts drawing on the page above the layers opened so far.
+pub fn on_top(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>) -> Pen {
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {})
+    Pen {}
+}
+
+pub fn close(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>) {
+    stage.bleed_end(v)
+    stage.layer_end(v)
+}
+
+priv fn fits(p: Pen) -> bool { !p.blank() && p.scale <= 1.0001 }
+
+priv fn Camera.open_at(c: Camera, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64, r: Room, alpha: f32) -> Pen {
+    let now = Pen { depth: r.depth, group: alpha, ..r.pen(c, t) }
+    if now.blank() || alpha <= 0.004 { return Pen { alpha: 0.0 } }
+    let i = c.move_at(t)
+    if c.flight_at(t) is .Some(w) {
+        return steady(mut stage, v, r.path(c, w), (t - w.start_ns).to_f32() / (w.end_ns - w.start_ns).to_f32(), now, alpha)
+    }
+    if i == NONE {
+        if alpha < 1.0 { stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: alpha }) }
+        // Close up, the edge of the page cuts things on purpose.
+        return Pen { moving: now.scale > 1.0001, ..now }
+    }
+    let a = r.placed((if i == 0 { c.start } else { c.moves[i - 1].to }).pen(r.depth))
+    let b = r.placed(c.moves[i].to.pen(r.depth))
+    // A pan keeps text at one size, so it needs no layer; things may cross the page's edge.
+    if !a.blank() && !b.blank() && (a.scale - b.scale).abs() < 0.0001 { return Pen { moving: true, alpha, group: 1.0, ..now } }
+    // Hold the larger resting view that is not magnified; failing that, the smaller one.
+    let hold = if fits(a) && fits(b) {
+        if a.scale > b.scale { a } else { b }
+    } else if fits(a) || b.blank() { a } else if fits(b) || a.blank() { b } else if a.scale < b.scale { a } else { b }
+    let k = now.scale / hold.scale
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: k, sy: k, tx: now.x - hold.x * k, ty: now.y - hold.y * k, opacity: alpha })
+    stage.bleed_begin(v)
+    Pen { depth: r.depth, group: alpha, moving: true, ..hold }
+}
+
+/// The flight at `t` that is drawn as several still pictures: any zoom that is not a dive, and the
+/// way out through `exit`.
+priv fn Camera.flight_at(c: Camera, t: u64) -> Option<bloodshot.Span> {
+    let all = c.flights()
+    for i in 0..all.len() { if t > all[i].start_ns && t < all[i].end_ns { return .Some(all[i]) } }
+    .None
+}
+
+priv fn Camera.flights(c: Camera) -> Vec<bloodshot.Span> {
+    let out: Vec<bloodshot.Span> = []
+    let last = NONE
+    if c.exit is .Some(e) { last = e.at }
+    for i in 0..c.moves.len() {
+        let m = c.moves[i]
+        // A move that is still under way when the exit starts is one flight with it.
+        if m.at + m.dur > last {
+            last = std.num.min<u64>(last, m.at)
+            continue
+        }
+        let (a, b) = ((if i == 0 { c.start } else { c.moves[i - 1].to }).pen(0.0), m.to.pen(0.0))
+        if a.blank() || b.blank() || (a.scale - b.scale).abs() < 0.0001 { continue }
+        out.push(bloodshot.Span.new(m.at, m.at + m.dur))
+    }
+    if c.exit is .Some(e) { out.push(bloodshot.Span.new(last, e.done())) }
+    out
+}
+
+/// The instants at which a zoom is drawn anew at another size. Add them to `Scene.whips`: the picture stays
+/// the same, but to `verify` its words are replaced.
+pub fn Camera.redraws(c: Camera) -> Vec<bloodshot.Span> {
+    let out: Vec<bloodshot.Span> = []
+    let all = c.flights()
+    let r = Room { x: 480.0, y: 270.0, depth: 0.0 }
+    for i in 0..all.len() { all[i].seams(r.path(c, all[i]), mut out) }
+    out
+}
+
+/// One frame around each change of drawing on `path`, and around both ends.
+priv fn bloodshot.Span.seams(w: bloodshot.Span, path: Vec<Pen>, mut out: Vec<bloodshot.Span>) {
+    let from: u64 = 0
+    while true {
+        let at = w.start_ns + (w.end_ns - w.start_ns) * from / SAMPLES
+        out.push(bloodshot.Span.new(if at > FRAME { at - FRAME } else { 0 }, at + FRAME * 2))
+        if from >= SAMPLES { return }
+        from = leg_of(path, from.to_f32() + 0.001).1
+    }
+}
+
+priv const FRAME: u64 = 16_666_667
+
+priv fn Room.path(r: Room, c: Camera, w: bloodshot.Span) -> Vec<Pen> {
+    let path: Vec<Pen> = []
+    for k in 0..SAMPLES + 1 { path.push(r.pen(c, w.start_ns + (w.end_ns - 1 - w.start_ns) * k / SAMPLES)) }
+    path
+}
+
+priv const SAMPLES: u64 = 96
+/// The most a held drawing is stretched before it is drawn anew.
+priv const STRETCH: f32 = 1.2
+
+/// Almost the size of a resting view. The first and last pictures stay this close, so the words do not
+/// visibly sharpen as the camera stops.
+priv fn Pen.near(p: Pen, rest: Pen) -> bool { std.num.max<f32>(p.scale / rest.scale, rest.scale / p.scale) < 1.03 }
+
+/// The part of `path` around sample `at` that one drawing can serve.
+priv fn leg_of(path: Vec<Pen>, at: f32) -> (u64, u64) {
+    let last = path.len() - 1
+    let from: u64 = 0
+    while true {
+        let (lo, hi) = (path[from].scale, path[from].scale)
+        let to = from
+        while to < last {
+            lo = std.num.min<f32>(lo, path[to + 1].scale)
+            hi = std.num.max<f32>(hi, path[to + 1].scale)
+            if to > from && (hi / lo > STRETCH || path[from].near(path[0]) != path[to + 1].near(path[0]) || path[from].near(path[last]) != path[to + 1].near(path[last])) { break }
+            to += 1
+        }
+        if to == last || at <= to.to_f32() { return (from, to) }
+        from = to
+    }
+    (0, last)
+}
+
+/// The largest view that shows all of what the pens `from..=to` show.
+priv fn covering(path: Vec<Pen>, from: u64, to: u64) -> Pen {
+    let (l, u, r, d) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+    for i in from..to + 1 {
+        let p = path[i]
+        l = std.num.min<f32>(l, (0.0 - p.x) / p.scale)
+        u = std.num.min<f32>(u, (0.0 - p.y) / p.scale)
+        r = std.num.max<f32>(r, (960.0 - p.x) / p.scale)
+        d = std.num.max<f32>(d, (540.0 - p.y) / p.scale)
+    }
+    let scale = std.num.min<f32>(960.0 / (r - l), 540.0 / (d - u))
+    Pen { x: 0.0 - l * scale, y: 0.0 - u * scale, scale }
+}
+
+/// Draws a flight that passes through `path` (evenly spaced in time) as a few still pictures, each scaled
+/// a little by its layer: text neither shimmers nor goes soft. `u` is where in the flight `now` is.
+priv fn steady(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, path: Vec<Pen>, u: f32, now: Pen, alpha: f32) -> Pen {
+    let (from, to) = leg_of(path, u * (path.len() - 1).to_f32())
+    let hold = covering(path, from, to)
+    let k = now.scale / hold.scale
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: k, sy: k, tx: now.x - hold.x * k, ty: now.y - hold.y * k, opacity: alpha })
+    stage.bleed_begin(v)
+    Pen { depth: now.depth, group: alpha, held: from + 1, moving: true, ..hold }
+}
+
+/// The way from one section to the next through a box: the page grows until `focus` (in page points, where
+/// the box is when it starts) fills it, while the next section grows out of the box.
+///
+///     let into = explain.Into { at, dur: bloodshot.ms(1150), focus }
+///     camera.exit = .Some(into)                    // the scene the camera is in
+///     let page = into.open(mut stage, v, t)        // its header and footer
+///     let next = into.enter(mut stage, mut v, t)   // the next section; before, during and after
+///
+/// Close each with `explain.close`. Draw the old section while `t < into.done()`.
+@derive(Copy)
+pub struct Into { pub at: u64, pub dur: u64, pub focus: ui.Rect }
+
+pub fn Into.done(e: Into) -> u64 { e.at + e.dur }
+
+priv fn Into.eased(e: Into, t: u64) -> f32 {
+    let u = bloodshot.ramp(t, e.at, e.dur)
+    if u < 0.5 { 4.0 * u * u * u } else { let w = 2.0 - 2.0 * u; 1.0 - w * w * w * 0.5 }
+}
+
+/// The scale grows by equal factors, so the speed feels constant; `focus` travels to the center.
+priv fn Into.pen(e: Into, t: u64, coming: bool) -> Pen {
+    let u = e.eased(t)
+    let (fx, fy) = (e.focus.x + e.focus.w * 0.5, e.focus.y + e.focus.h * 0.5)
+    let scale = std.f32.pow(960.0 / e.focus.w, if coming { u - 1.0 } else { u })
+    let (px, py) = if coming { (480.0f32, 270.0f32) } else { (fx, fy) }
+    Pen { x: fx + (480.0 - fx) * u - px * scale, y: fy + (270.0 - fy) * u - py * scale, scale }
+}
+
+/// Where the old page is at `t`.
+pub fn Into.leave(e: Into, t: u64) -> Pen { if t <= e.at { Pen {} } else { e.pen(t, false) } }
+
+/// Starts drawing what lies flat on the old page, above the scene.
+pub fn Into.open(e: Into, mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64) -> Pen {
+    // A layer from the start: layers lie above everything that is in none, such as this page.
+    if t <= e.at { return on_top(mut stage, v) }
+    if t >= e.done() { return Pen { alpha: 0.0 } }
+    let path = e.path()
+    steady(mut stage, v, path, bloodshot.ramp(t, e.at, e.dur), e.pen(t, false), 1.0)
+}
+
+priv fn Into.path(e: Into) -> Vec<Pen> {
+    let path: Vec<Pen> = []
+    for k in 0..SAMPLES + 1 { path.push(e.pen(e.at + e.dur * k / SAMPLES, false)) }
+    path
+}
+
+/// `Camera.redraws` for the flat things of the old page, and the third of the way that is too fast to follow
+/// on purpose.
+pub fn Into.redraws(e: Into) -> Vec<bloodshot.Span> {
+    let out: Vec<bloodshot.Span> = []
+    bloodshot.Span.new(e.at, e.done()).seams(e.path(), mut out)
+    out.push(bloodshot.Span.new(e.at + e.dur * 2 / 5, e.at + e.dur * 3 / 4))
+    out
+}
+
+/// Starts drawing the new section, on a sheet of its own.
+pub fn Into.enter(e: Into, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) -> Pen {
+    if t >= e.done() { return Pen {} }
+    let alpha = soft((bloodshot.ramp(t, e.at, e.dur) - 0.08) / 0.4)
+    if t <= e.at || alpha <= 0.004 { return Pen { alpha: 0.0 } }
+    let p = e.pen(t, true)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { sx: p.scale, sy: p.scale, tx: p.x, ty: p.y, opacity: alpha })
+    stage.bleed_begin(v)
+    let page = Pen { group: alpha }
+    page.sheet(mut stage, mut v, "sheet", 14.0 * (1.0 - e.eased(t)))
+    page
+}
+
+/// A place inside a layer. Its contents are written in page points (0..960, 0..540) and are life
+/// size once the camera is in. (`x`, `y`) is the layer's center in the world.
+@derive(Copy)
+pub struct Room { pub x: f32, pub y: f32, pub depth: f32 = ROOM_DEPTH }
+
+/// A room inside this one, behind the box centered at page point (`x`, `y`).
+pub fn Room.inner(r: Room, x: f32, y: f32) -> Room {
+    Room { x: r.x + x - 480.0, y: r.y + y - 270.0, depth: r.depth + ROOM_DEPTH }
+}
+pub fn Room.cam(r: Room) -> Cam { Cam { x: r.x, y: r.y, z: r.depth } }
+priv fn Room.placed(r: Room, p: Pen) -> Pen { p.moved(r.x - 480.0, r.y - 270.0) }
+/// Where the room's contents are at `t`. To draw them, use `open`.
+pub fn Room.pen(r: Room, c: Camera, t: u64) -> Pen { r.placed(c.pen(t, r.depth)) }
+
+/// One visit to a room: in at `enter`, out at `leave`. It says how visible each part is, so the
+/// picture is never a small room on black, nor a layer sliding under the header.
+@derive(Copy)
+pub struct Visit { pub enter: u64, pub leave: u64 = 18_446_744_073_709_551_615u64 }
+
+/// A dive takes 2 s after a 0.3 s clearing of the world around the layer.
+priv const DIVE: u64 = 2000
+priv const CLEAR: u64 = 300
+
+/// Flies into `r`: centers the layer first, then dollies through it. The camera rests at
+/// `Visit.arrived`.
+pub fn Camera.dive(mut c: Camera, r: Room, at: u64) -> Visit {
+    let _ = c.push(Move { at: at + bloodshot.ms(CLEAR), dur: bloodshot.ms(DIVE), to: r.cam(), pan: [0.0, 0.55], fly: [0.2, 1.0] })
+    Visit { enter: at }
+}
+
+/// Flies back out to `to`, the reverse of `dive`.
+pub fn Camera.surface(mut c: Camera, visit: Visit, at: u64, to: Cam = Cam {}) -> Visit {
+    let _ = c.push(Move { at: at + bloodshot.ms(CLEAR), dur: bloodshot.ms(DIVE), to, pan: [0.45, 1.0], fly: [0.0, 0.8] })
+    Visit { enter: visit.enter, leave: at }
+}
+
+pub fn Visit.arrived(w: Visit) -> u64 { w.enter + bloodshot.ms(CLEAR + DIVE) }
+pub fn Visit.back(w: Visit) -> u64 { w.leave + bloodshot.ms(CLEAR + DIVE) }
+
+/// The half second in which the camera passes through the layer, too fast to follow on purpose. List
+/// it in `Scene.whips`, so `verify` does not call it a jump.
+pub fn Visit.passing(w: Visit) -> bloodshot.Span { bloodshot.Span.new(w.enter + bloodshot.ms(900), w.enter + bloodshot.ms(1400)) }
+/// The same on the way out.
+pub fn Visit.passing_back(w: Visit) -> bloodshot.Span { bloodshot.Span.new(w.leave + bloodshot.ms(1100), w.leave + bloodshot.ms(1600)) }
+
+priv fn Visit.fade(w: Visit, t: u64, enter: (u64, u64), leave: (u64, u64)) -> f32 {
+    if t >= w.leave { glide(t, w.leave + bloodshot.ms(leave.0), leave.1) } else { 1.0 - glide(t, w.enter + bloodshot.ms(enter.0), enter.1) }
+}
+/// Opacity of everything outside except the room's own layer.
+pub fn Visit.outside(w: Visit, t: u64) -> f32 { w.fade(t, (0, 350), (2020, 280)) }
+/// Opacity of the layer the camera flies through.
+pub fn Visit.layer(w: Visit, t: u64) -> f32 { w.fade(t, (1080, 240), (1200, 240)) }
+/// Opacity of the room: its walls and everything in it.
+pub fn Visit.room(w: Visit, t: u64) -> f32 { 1.0 - w.fade(t, (860, 440), (1300, 400)) }
+
+test "explain: a dive ends with the room life size, in place" {
+    let cam = Camera {}
+    let room = Room { x: 420.0, y: 252.5 }
+    let visit = cam.dive(room, bloodshot.ms(1000))
+    let before = room.pen(cam, 0)
+    let p = room.pen(cam, visit.arrived())
+    assert (before.scale - 1.0 / 3.0).abs() < 0.001
+    assert (p.scale - 1.0).abs() < 0.001 && p.x.abs() < 0.01 && p.y.abs() < 0.01
+    assert visit.outside(visit.arrived()) == 0.0 && visit.layer(visit.arrived()) == 0.0 && visit.room(visit.arrived()) == 1.0
+    let out = cam.surface(visit, bloodshot.ms(9000))
+    let home = cam.pen(out.back())
+    assert (home.scale - 1.0).abs() < 0.001 && home.x.abs() < 0.01
+    assert out.outside(out.back()) == 1.0 && out.layer(out.back()) == 1.0 && out.room(out.back()) == 0.0
+}
+
+test "explain: a room inside a room is life size when reached" {
+    let cam = Camera {}
+    let outer = Room { x: 300.0, y: 200.0 }
+    let inner = outer.inner(700.0, 400.0)
+    let _ = cam.dive(outer, 0)
+    let v = cam.dive(inner, bloodshot.ms(5000))
+    let p = inner.pen(cam, v.arrived())
+    assert (p.scale - 1.0).abs() < 0.001 && p.x.abs() < 0.01 && p.y.abs() < 0.01
+}
+
+test "explain: a zoom into a box ends with the box filling the page, and starts the next page in it" {
+    let e = Into { at: bloodshot.ms(1000), dur: bloodshot.ms(1000), focus: ui.Rect.new(150.0, 200.0, 320.0, 240.0) }
+    let end = e.leave(e.done())
+    assert (end.point(150.0, 0.0).x).abs() < 0.01 && (end.point(470.0, 0.0).x - 960.0).abs() < 0.01
+    let start = e.pen(e.at, true)
+    assert (start.point(0.0, 0.0).x - 150.0).abs() < 0.01 && (start.point(960.0, 0.0).x - 470.0).abs() < 0.01
+    let last = e.pen(e.done(), true)
+    assert (last.scale - 1.0).abs() < 0.0001 && last.x.abs() < 0.01
+}
+
+test "explain: a zoom is drawn at sizes close to the one shown, and never loses the edge of the picture" {
+    let cam = Camera {}
+    let _ = cam.glide(0, 1000, Cam.at_scale(210.0, 350.0, 2.0))
+    let path: Vec<Pen> = []
+    for k in 0..SAMPLES + 1 { path.push(cam.pen(bloodshot.ms(1000) * k / SAMPLES)) }
+    for k in 0..SAMPLES + 1 {
+        let (from, to) = leg_of(path, k.to_f32())
+        let hold = covering(path, from, to)
+        assert from <= k && k <= to && path[k].scale / hold.scale < 1.5
+        // Page corners, in the world, lie inside the held picture.
+        let left = hold.point((0.0 - path[k].x) / path[k].scale, 0.0).x
+        let right = hold.point((960.0 - path[k].x) / path[k].scale, 0.0).x
+        assert left > -0.01 && right < 960.01
+    }
+}

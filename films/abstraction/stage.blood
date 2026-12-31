@@ -1,0 +1,215 @@
+/// The world of the film and how one frame of it looks: the interface, the checkout above it, and below
+/// it providers of different sizes in adapters of one size. `story.blood` says what is seen when.
+namespace bloodshot.abstraction
+
+/// Layout, in points. The interface's bottom edge and the adapters' top edge carry the plugs.
+priv const IFACE: ui.Rect = ui.Rect.new(330.0, 137.5, 300.0, 75.0)
+priv const IFACE_LOW: f32 = 212.5
+priv const CHECKOUT: ui.Rect = ui.Rect.new(400.0, 67.0, 160.0, 38.0)
+priv const CHECKOUT_LOW: f32 = 105.0
+priv const FRAME_W: f32 = 240.0
+priv const FRAME_H: f32 = 170.0
+priv const FRAME_TOP: f32 = 265.0
+priv const PLUG_DX: f32 = 55.0
+priv const TITLE_Y: f32 = 424.0
+/// The rim of a plain box, and the blue of a wire that is not itself the news.
+priv const RIM: ui.Color = ui.Color.srgb(214u8, 214u8, 214u8, 1.0)
+priv const WIRE: ui.Color = ui.Color.srgb(100u8, 128u8, 186u8, 1.0)
+/// `implements`: a quiet gold.
+priv const LINK: ui.Color = ui.Color.srgb(150u8, 132u8, 114u8, 1.0)
+
+pub struct Provider {
+    id: str
+    name: str
+    icon: str
+    adapter: str
+    /// Center of its adapter.
+    x: f32
+    /// The bigger the box, the more work the provider makes.
+    w: f32
+    h: f32
+    functions: Vec<str>
+    /// The function that should have been called Pay; `NONE` if there is none.
+    odd: u64
+    /// Rows that `Pay` calls, in order, and the one that `Refund` calls.
+    pay: Vec<u64>
+    refund: u64
+}
+
+priv const NONE: u64 = 99
+
+priv fn providers() -> Vec<Provider> {
+    [
+        Provider { id: "stripe", name: "Stripe", icon: "credit-card", adapter: "StripePayment", x: 210.0, w: 120.0, h: 62.0, functions: ["Charge(cents)", "Reverse(chargeId)"], odd: 0, pay: [0], refund: 1 }
+        Provider { id: "wise", name: "Wise", icon: "bank", adapter: "WisePayment", x: 480.0, w: 150.0, h: 82.0, functions: ["Login()", "SendMoney(amount)", "CancelTransfer(id)"], odd: 1, pay: [0, 1], refund: 2 }
+        Provider { id: "paypal", name: "PayPal", icon: "wallet", adapter: "PayPalPayment", x: 750.0, w: 180.0, h: 102.0, functions: ["Connect()", "CreateOrder(amount)", "ConfirmOrder(id)", "ReturnMoney(id)"], odd: 1, pay: [0, 1, 2], refund: 3 }
+        Provider { id: "gift", name: "Gift card", icon: "gift", adapter: "GiftCardPayment", x: 885.0, w: 120.0, h: 62.0, functions: ["Spend(amount)", "Restore(id)"], odd: NONE, pay: [0], refund: 1 }
+    ]
+}
+
+pub fn Provider.rect(o: Provider, dx: f32 = 0.0, dy: f32 = 0.0) -> ui.Rect { ui.Rect.new(o.x + dx - o.w * 0.5, 360.0 - o.h * 0.5 + dy, o.w, o.h) }
+pub fn Provider.frame(o: Provider, dx: f32 = 0.0) -> ui.Rect { ui.Rect.new(o.x + dx - FRAME_W * 0.5, FRAME_TOP, FRAME_W, FRAME_H) }
+pub fn Provider.row_y(o: Provider, i: u64) -> f32 { 360.0 - o.h * 0.5 + 31.0 + 15.0 * i.to_f32() }
+
+/// Where an adapter at `x` meets the interface: always on its edge, also when four stand in the row.
+priv fn socket_x(x: f32) -> f32 { std.num.clamp<f32>(480.0 + (x - 480.0) * 0.4, IFACE.x + 15.0, IFACE.x + IFACE.w - 15.0) }
+
+/// From the checkout, down to the interface, along `implements` to the adapter at `x`.
+priv fn route(x: f32) -> [ui.canvas.Pt; 4] {
+    [explain.pt(480.0, CHECKOUT_LOW), explain.pt(480.0, IFACE_LOW), explain.pt(socket_x(x), IFACE_LOW), explain.pt(x, FRAME_TOP)]
+}
+
+/// How one provider and its adapter look now. 0 hides, 1 shows; `*_drawn` run along the line.
+priv struct Prov {
+    dx: f32 = 0.0
+    /// When the box drops in. It is there from the start at 0, and never at `explain.NEVER`.
+    drops: u64 = 0
+    box: f32 = 1.0
+    box_glow: f32 = 0.0
+    odd: f32 = 1.0
+    frame_drawn: f32 = 0.0
+    frame_glow: f32 = 0.0
+    plugs: f32 = 0.0
+    /// Its line up to the interface, and how far that is faded.
+    link_drawn: f32 = 0.0
+    link: f32 = 1.0
+    link_word: f32 = 0.0
+    title: f32 = 0.0
+    tag: f32 = 0.0
+    plug: f32 = 0.0
+    pay_drawn: Vec<f32> = [0.0, 0.0, 0.0]
+    steps: Vec<f32> = [0.0, 0.0, 0.0]
+    refund_drawn: f32 = 0.0
+    wires: f32 = 1.0
+    check: f32 = 0.0
+    ok: f32 = 0.0
+    route: f32 = 0.0
+}
+
+/// How the whole stage looks now.
+priv struct Look {
+    iface_drawn: f32 = 1.0
+    iface_fill: f32 = 1.0
+    iface_glow: f32 = 0.0
+    /// The three lines of the interface, as typed so far.
+    lines: Vec<str> = ["IPayment", "Pay(amount)", "Refund(id)"]
+    title: f32 = 1.0
+    rows: f32 = 1.0
+    pay_lit: f32 = 0.0
+    refund_lit: f32 = 0.0
+    sockets: f32 = 1.0
+    socket_words: f32 = 1.0
+    body_drawn: f32 = 1.0
+    body_word: f32 = 1.0
+    tag_drawn: f32 = 1.0
+    tag_word: f32 = 1.0
+    tag_glow: f32 = 0.0
+    tag_note: f32 = 1.0
+    checkout: f32 = 1.0
+    checkout_y: f32 = 0.0
+    link_drawn: f32 = 1.0
+    hundred: f32 = 0.0
+    provs: Vec<Prov>
+}
+
+/// `k`th part of a box that drops in at `at`: its opacity and how far above its place it is.
+priv fn drop(t: u64, at: u64, k: u64) -> (f32, f32) {
+    if at == 0 { return (1.0, 0.0) }
+    let from = at + bloodshot.ms(30 * k)
+    (explain.glide(t, from, 300), -30.0 * (1.0 - bloodshot.spring_step(t, from, 0.45)))
+}
+
+priv fn draw_stage(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, icons: explain.Icons, k: Look, pays: Vec<Pay>) {
+    if p.blank() { return }
+    let all = providers()
+    // Lines first: words and plugs sit on them.
+    p.line(mut v, "checkout_link", [explain.pt(480.0, CHECKOUT_LOW), explain.pt(480.0, 137.5)], explain.LineLook { width: 0.8, arrow: true, drawn: k.link_drawn })
+    for i in 0..k.provs.len() {
+        let o = all[i]
+        let s = k.provs[i]
+        let x = o.x + s.dx
+        p.faded(s.link).line(mut v, "${o.id}_impl", [explain.pt(x, FRAME_TOP), explain.pt(socket_x(x), IFACE_LOW)], explain.LineLook { ink: LINK, width: 0.8, arrow: true, drawn: s.link_drawn })
+        p.faded(s.route * 0.35).line(mut v, "${o.id}_route", route(x), explain.LineLook { ink: explain.BLUE, width: 0.7, bend: 5.0 })
+    }
+    // Before the interface, so that a payment passes behind it.
+    for i in 0..pays.len() { draw_pay(p, mut stage, mut v, "pay$i", t, pays[i].x, pays[i].packet) }
+    draw_interface(p, mut stage, mut v, k)
+    let c = p.faded(k.checkout).moved(0.0, k.checkout_y)
+    c.card(mut stage, mut v, "checkout", explain.Card { rect: CHECKOUT, title: "Checkout", note: "PlaceOrder(total)", size: 10.6, look: explain.BoxLook { fill: explain.PANEL, rim: RIM, width: 0.8 } })
+    for i in 0..k.provs.len() { draw_provider(p, mut stage, mut v, t, icons, all[i], k.provs[i]) }
+    let _ = p.faded(k.hundred).text(mut stage, mut v, "x100", "× 100", 124.0, 327.5, 9.0, explain.BLUE, explain.Align.Center)
+}
+
+priv fn draw_interface(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, k: Look) {
+    p.box(mut stage, mut v, "iface", IFACE, explain.BoxLook { fill: bloodshot.with_alpha(explain.PANEL, k.iface_fill), rim: explain.AMBER, radius: 7.0, drawn: k.iface_drawn, glow: k.iface_glow })
+    let _ = p.faded(k.title).text(mut stage, mut v, "iface_title", k.lines[0], 345.0, 152.5, 13.0, explain.PAPER)
+    let _ = p.faded(k.rows).text(mut stage, mut v, "row_pay", k.lines[1], 345.0, 180.0, 12.0, bloodshot.mix_color(explain.PAPER, explain.AMBER, k.pay_lit))
+    let _ = p.faded(k.rows).text(mut stage, mut v, "row_refund", k.lines[2], 345.0, 198.0, 12.0, bloodshot.mix_color(explain.PAPER, explain.AMBER, k.refund_lit))
+    p.box(mut stage, mut v, "body", ui.Rect.new(500.0, 177.0, 110.0, 26.0), explain.BoxLook { width: 0.7, radius: 4.0, dashed: true, drawn: k.body_drawn })
+    let _ = p.faded(k.body_word).text(mut stage, mut v, "body_word", "no code", 555.0, 190.0, 9.0, explain.QUIET, explain.Align.Center)
+    p.box(mut stage, mut v, "tag", ui.Rect.new(527.5, 143.5, 85.0, 16.0), explain.BoxLook { rim: explain.AMBER, width: 0.7, radius: 8.0, drawn: k.tag_drawn, glow: k.tag_glow })
+    let _ = p.faded(k.tag_word).text(mut stage, mut v, "tag_word", "abstraction", 570.0, 151.5, 9.0, explain.AMBER, explain.Align.Center)
+    let _ = p.faded(k.tag_note).text(mut stage, mut v, "tag_note", "what, not how", 570.0, 167.5, 7.5, explain.QUIET, explain.Align.Center)
+    plug(p, mut stage, mut v, "sock_pay", "Pay", 430.0, IFACE_LOW, 12.0, k.sockets, k.socket_words)
+    plug(p, mut stage, mut v, "sock_refund", "Refund", 530.0, IFACE_LOW, 12.0, k.sockets, k.socket_words)
+}
+
+/// A gold plug on an edge, and its word `dy` from it.
+priv fn plug(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, word: str, x: f32, y: f32, dy: f32, shown: f32, word_shown: f32) {
+    p.faded(shown).box(mut stage, mut v, key, ui.Rect.new(x - 14.0, y - 3.5, 28.0, 7.0), explain.BoxLook { fill: explain.AMBER, width: 0.0, radius: 2.0 })
+    let _ = p.faded(word_shown).text(mut stage, mut v, "${key}_word", word, x, y + dy, 8.5, explain.AMBER, explain.Align.Center)
+}
+
+priv fn draw_provider(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, icons: explain.Icons, o: Provider, s: Prov) {
+    if s.drops > 0 && t < s.drops { return }
+    let x = o.x + s.dx
+    // The adapter. Green goes over gold, on the same edge.
+    p.box(mut stage, mut v, "${o.id}_frame", o.frame(s.dx), explain.BoxLook { rim: explain.AMBER, radius: 9.0, drawn: s.frame_drawn, glow: s.frame_glow })
+    p.faded(s.ok).box(mut stage, mut v, "${o.id}_ok", o.frame(s.dx), explain.BoxLook { rim: explain.GREEN, width: 1.75, radius: 9.0 })
+    // The box, part by part as it drops in.
+    let (seen, dy) = drop(t, s.drops, 0)
+    let b = p.faded(s.box)
+    b.faded(seen).box(mut stage, mut v, "${o.id}_box", o.rect(s.dx, dy), explain.BoxLook { fill: explain.PANEL, rim: RIM, width: 0.8, glow: s.box_glow })
+    let left = x - o.w * 0.5
+    let top = 360.0 - o.h * 0.5
+    let (icon_seen, icon_y) = drop(t, s.drops, 1)
+    b.faded(icon_seen).icon(mut stage, mut v, "${o.id}_icon", icons, o.icon, left + 15.0, top + 14.0 + icon_y, 13.0, explain.PAPER)
+    let (name_seen, name_y) = drop(t, s.drops, 2)
+    let _ = b.faded(name_seen).text(mut stage, mut v, "${o.id}_name", o.name, left + 26.0, top + 14.0 + name_y, 11.0, explain.PAPER)
+    for i in 0..o.functions.len() {
+        let (row_seen, row_y) = drop(t, s.drops, 3 + i)
+        let ink = if i == o.odd { bloodshot.mix_color(explain.QUIET, explain.YELLOW, s.odd) } else { explain.QUIET }
+        let _ = b.faded(row_seen).text(mut stage, mut v, "${o.id}_f$i", o.functions[i], left + 11.0, o.row_y(i) + row_y, 9.5, ink)
+    }
+    // The wires inside the adapter: Pay down the left lane, Refund down the right.
+    let w = p.faded(s.wires)
+    let look = explain.LineLook { ink: WIRE, width: 1.1, arrow: true, bend: 5.0 }
+    for n in 0..o.pay.len() {
+        let y = o.row_y(o.pay[n])
+        let lane = left - 11.0
+        w.line(mut v, "${o.id}_w$n", [explain.pt(x - PLUG_DX, FRAME_TOP + 4.0), explain.pt(x - PLUG_DX, 295.0), explain.pt(lane, 295.0), explain.pt(lane, y), explain.pt(left - 1.5, y)], explain.LineLook { drawn: s.pay_drawn[n], ..look })
+        if o.pay.len() > 1 { let _ = w.faded(s.steps[n]).text(mut stage, mut v, "${o.id}_n$n", "${n + 1}", lane - 9.0, y, 8.0, explain.BLUE, explain.Align.Center) }
+    }
+    let (lane, y) = (left + o.w + 11.0, o.row_y(o.refund))
+    w.line(mut v, "${o.id}_wr", [explain.pt(x + PLUG_DX, FRAME_TOP + 4.0), explain.pt(x + PLUG_DX, 301.0), explain.pt(lane, 301.0), explain.pt(lane, y), explain.pt(left + o.w + 1.5, y)], explain.LineLook { drawn: s.refund_drawn, ..look })
+    plug(p, mut stage, mut v, "${o.id}_pay", "Pay", x - PLUG_DX, FRAME_TOP, -11.0, s.plugs, s.plugs)
+    plug(p, mut stage, mut v, "${o.id}_refund", "Refund", x + PLUG_DX, FRAME_TOP, -11.0, s.plugs, s.plugs)
+    let _ = p.faded(s.title).text(mut stage, mut v, "${o.id}_title", o.adapter, x - 40.0, TITLE_Y, 9.0, explain.AMBER, explain.Align.Center)
+    let _ = p.faded(s.tag).text(mut stage, mut v, "${o.id}_tag", "adapter", x + 46.0, TITLE_Y, 8.0, explain.QUIET, explain.Align.Center)
+    p.faded(s.plug).icon(mut stage, mut v, "${o.id}_plug", icons, "plug", x + 80.0, TITLE_Y, 12.0, explain.AMBER)
+    p.faded(s.check).icon(mut stage, mut v, "${o.id}_check", icons, "check-circle", x + 103.0, FRAME_TOP + 17.0, 15.0, explain.GREEN)
+    if o.id != "wise" {
+        let at = if o.id == "stripe" { 260.0 } else if o.id == "paypal" { 700.0 } else { 920.0 }
+        let _ = p.faded(s.link_word).text(mut stage, mut v, "${o.id}_impl_word", "implements", at, 235.0, 8.0, explain.QUIET, explain.Align.Center)
+    }
+}
+
+/// A payment on its way to the adapter at `x`.
+priv struct Pay { x: f32, packet: explain.Packet }
+
+/// `Pay(50)` on its way to the adapter at `x`. Its name shows once it has left the interface.
+priv fn draw_pay(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, x: f32, k: explain.Packet) {
+    let way = route(x)
+    let head = explain.along(way, k.travel(t))
+    p.packet(mut stage, mut v, key, t, way, k, "Pay(50)", ui.clamp01((head.y - 224.0) / 6.0))
+}

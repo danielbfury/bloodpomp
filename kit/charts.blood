@@ -1,0 +1,257 @@
+/// Charts: bars side by side, curves over an axis, and things that happen on tracks over time. For a rough
+/// "this is bigger" a pair of bars is enough; keep a chart to one point and say it in the footer.
+/// The layouts are psychopomp's.
+namespace explain
+
+/// One row of bars: a value for each series.
+pub struct Bar { pub name: str, pub values: Vec<f32> }
+
+/// Horizontal bars in groups. `y` is the top of the first row.
+pub struct Bars {
+    pub x: f32
+    pub y: f32
+    /// Length of the scale, and its value at the right end.
+    pub w: f32 = 330.0
+    pub most: f32
+    pub rows: Vec<Bar>
+    pub series: Vec<(str, ui.Color)>
+    pub unit: str = ""
+    pub decimals: u64 = 0
+    pub ticks: u64 = 4
+    pub size: f32 = 12.0
+    /// When it comes in; bars grow one row after another. 0: it is there.
+    pub at: u64 = 0
+    /// Shows the change from the first series to the last from this time on. Less is better, unless `more`.
+    pub change_at: u64 = NEVER
+    pub more: bool = false
+    /// Sorts the rows by the last series from this time on, smallest first.
+    pub sort_at: u64 = NEVER
+}
+
+priv fn Bars.tall(c: Bars) -> f32 { 13.0 * c.series.len().to_f32() }
+priv fn Bars.row(c: Bars) -> f32 { c.tall() + 9.0 }
+pub fn Bars.bottom(c: Bars) -> f32 { c.y + c.row() * c.rows.len().to_f32() }
+
+/// Where row `i` stands once sorted.
+priv fn Bars.rank(c: Bars, i: u64) -> u64 {
+    let n: u64 = 0
+    let mine = c.rows[i].values[c.rows[i].values.len() - 1]
+    for k in 0..c.rows.len() {
+        let other = c.rows[k].values[c.rows[k].values.len() - 1]
+        if other < mine || (other == mine && k < i) { n += 1 }
+    }
+    n
+}
+
+pub fn Pen.bars(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, c: Bars) {
+    let come = if c.at == 0 { 1.0 } else { show(t, c.at, 350) }
+    let q = p.faded(come)
+    if q.blank() { return }
+    let low = c.bottom()
+    let small = c.size * 0.78
+    for i in 0..c.ticks + 1 {
+        let u = i.to_f32() / c.ticks.to_f32()
+        let x = c.x + c.w * u
+        q.line(mut v, "${key}_g$i", [pt(x, c.y - 4.0), pt(x, low)], LineLook { ink: if i == 0 { MUTED } else { ui.Color.srgb(30u8, 30u8, 31u8, 1.0) }, width: 0.7 })
+        let _ = q.text(mut stage, mut v, "${key}_k$i", digits(c.most * u, c.decimals), x, low + 10.0, small, QUIET, Align.Center)
+    }
+    q.line(mut v, "${key}_base", [pt(c.x, low), pt(c.x + c.w, low)], LineLook { ink: MUTED, width: 0.7 })
+    let x = c.x
+    for i in 0..c.series.len() {
+        q.box(mut stage, mut v, "${key}_s$i", ui.Rect.new(x, c.y - 20.0, 7.0, 5.0), BoxLook { fill: c.series[i].1, width: 0.0, radius: 1.0 })
+        x = q.text(mut stage, mut v, "${key}_n$i", c.series[i].0, x + 11.0, c.y - 17.5, small, PAPER) + 14.0
+    }
+    // Rows that change places cross: their numbers step back meanwhile.
+    let calm = q.faded(1.0 - 0.9 * std.f32.sin(3.1415927 * glide(t, c.sort_at, 700)))
+    for i in 0..c.rows.len() {
+        let place = i.to_f32() + (c.rank(i).to_f32() - i.to_f32()) * glide(t, c.sort_at, 700)
+        let y = c.y + c.row() * place
+        let b = c.rows[i]
+        // While they cross, the row in front hides the one behind.
+        let cross = ui.clamp01(5.0 * std.f32.sin(3.1415927 * glide(t, c.sort_at, 700)))
+        if cross > 0.0 && c.rank(i) != i { q.faded(cross).box(mut stage, mut v, "${key}_o$i", ui.Rect.new(c.x + 1.0, y - 2.0, c.w + 115.0, c.tall() + 4.0), BoxLook { fill: BLACK, width: 0.0, radius: 0.0 }) }
+        let _ = q.text(mut stage, mut v, "${key}_r$i", b.name, c.x - 9.0, y + c.tall() * 0.5, c.size, PAPER, Align.Right)
+        for k in 0..b.values.len() {
+            let grow = if c.at == 0 { 1.0 } else { glide(t, c.at + bloodshot.ms(250 + 110 * i + 220 * k), 800) }
+            let long = c.w * b.values[k] / c.most * grow
+            let top = y + 13.0 * k.to_f32()
+            if long > 0.5 { q.box(mut stage, mut v, "${key}_b${i}_$k", ui.Rect.new(c.x + 0.5, top + 1.0, long, 11.0), BoxLook { fill: c.series[k].1, width: 0.0, radius: std.num.min<f32>(1.8, long * 0.5) }) }
+            if grow > 0.02 { let _ = calm.number(mut stage, mut v, "${key}_v${i}_$k", b.values[k] * grow, Num { x: c.x + long + 5.0, y: top + 6.5, size: small, decimals: c.decimals, after: c.unit.clone(), small: 0.8, ink: if k + 1 == b.values.len() { PAPER } else { QUIET } }) }
+        }
+        let gone = glide(t, c.change_at + bloodshot.ms(90 * i), 350)
+        if gone > 0.0 && b.values.len() > 1 && b.values[0] > 0.0 {
+            let d = (b.values[b.values.len() - 1] / b.values[0] - 1.0) * 100.0
+            let good = if c.more { d > 0.0 } else { d < 0.0 }
+            let ink = if good { GREEN } else { RED }
+            let word = "${if d < 0.0 { "-" } else { "+" }}${digits(d.abs(), 0)}%"
+            let w = wide(word, small) + 12.0
+            let r = q.faded(gone)
+            r.box(mut stage, mut v, "${key}_c$i", ui.Rect.new(c.x + c.w + 62.0, y + c.tall() * 0.5 - 7.0, w, 14.0), BoxLook { fill: bloodshot.mix_color(BLACK, ink, 0.07), rim: bloodshot.mix_color(BLACK, ink, 0.28), width: 0.7, radius: 7.0 })
+            let _ = r.text(mut stage, mut v, "${key}_d$i", word, c.x + c.w + 68.0, y + c.tall() * 0.5, small, bloodshot.mix_color(ink, WHITE, 0.12))
+        }
+    }
+}
+
+/// A number with a fixed count of decimals.
+pub fn digits(x: f32, decimals: u64) -> str {
+    let unit: f32 = 1.0
+    for _i in 0..decimals { unit *= 10.0 }
+    let n = (x.abs() * unit + 0.5).to_u64()
+    let u = unit.to_u64()
+    let s = if x < 0.0 && n > 0 { "-${n / u}" } else { "${n / u}" }
+    if decimals > 0 {
+        let rest = "${n % u}"
+        s.push(".")
+        for _i in rest.len..decimals { s.push("0") }
+        s.push(rest)
+    }
+    s
+}
+
+/// A curve: points in the plot's own units, from left to right.
+pub struct Curve { pub name: str, pub ink: ui.Color = AMBER, pub points: Vec<(f32, f32)>, pub at: u64 = 0, pub dashed: bool = false }
+
+/// Curves over two axes. Set `head` to a place on the x axis for a line that reads the curves there.
+pub struct Plot {
+    pub rect: ui.Rect
+    pub x: (f32, f32)
+    pub y: (f32, f32)
+    pub ticks_x: u64 = 4
+    pub ticks_y: u64 = 2
+    pub decimals_x: u64 = 1
+    pub decimals_y: u64 = 1
+    pub curves: Vec<Curve>
+    pub label: str = ""
+    pub x_label: str = ""
+    pub at: u64 = 0
+    pub size: f32 = 10.5
+}
+
+pub fn Plot.point(c: Plot, x: f32, y: f32) -> ui.canvas.Pt {
+    pt(c.rect.x + c.rect.w * (x - c.x.0) / (c.x.1 - c.x.0), c.rect.y + c.rect.h * (1.0 - (y - c.y.0) / (c.y.1 - c.y.0)))
+}
+
+/// The curve's value at `x`, on straight lines between its points.
+pub fn Curve.value(c: Curve, x: f32) -> f32 {
+    for i in 1..c.points.len() {
+        let (a, b) = (c.points[i - 1], c.points[i])
+        if x <= b.0 { return a.1 + (b.1 - a.1) * ui.clamp01((x - a.0) / std.num.max<f32>(b.0 - a.0, 0.000001)) }
+    }
+    c.points[c.points.len() - 1].1
+}
+
+/// `head` is the reading line's place on the x axis, or `.None`; `up` fades that line in.
+pub fn Pen.plot(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, c: Plot, head: Option<f32> = .None, up: f32 = 1.0) {
+    let on = if c.at == 0 { 1.0 } else { draw_on(t, c.at, 600) }
+    if p.blank() || on <= 0.0 { return }
+    let r = c.rect
+    let low = r.y + r.h
+    let word = p.faded(on)
+    for i in 0..c.ticks_y + 1 {
+        let y = c.y.0 + (c.y.1 - c.y.0) * i.to_f32() / c.ticks_y.to_f32()
+        let at = c.point(c.x.0, y)
+        if i > 0 { p.line(mut v, "${key}_h$i", [at, pt(r.x + r.w, at.y)], LineLook { ink: ui.Color.srgb(28u8, 28u8, 29u8, 1.0), width: 0.6, drawn: on }) }
+        let _ = word.text(mut stage, mut v, "${key}_y$i", digits(y, c.decimals_y), r.x - 7.0, at.y, c.size, QUIET, Align.Right)
+    }
+    p.line(mut v, "${key}_ax", [pt(r.x, low), pt(r.x + r.w, low)], LineLook { ink: MUTED, width: 0.7, drawn: on })
+    p.line(mut v, "${key}_ay", [pt(r.x, low), pt(r.x, r.y - 8.0)], LineLook { ink: MUTED, width: 0.7, drawn: on })
+    let read = if head is .Some(h) { c.point(h, c.y.0).x } else { -1000.0 }
+    for i in 0..c.ticks_x + 1 {
+        let x = c.x.0 + (c.x.1 - c.x.0) * i.to_f32() / c.ticks_x.to_f32()
+        let at = c.point(x, c.y.0)
+        p.line(mut v, "${key}_t$i", [at, pt(at.x, at.y + 4.0)], LineLook { ink: MUTED, width: 0.7, drawn: on })
+        // The reading's chip takes the place of the number under it.
+        let clear = 1.0 - up * (1.0 - soft(((at.x - read).abs() - 12.0) / 40.0))
+        let _ = word.faded(clear).text(mut stage, mut v, "${key}_x$i", digits(x, c.decimals_x), at.x, low + 12.0, c.size, QUIET, Align.Center)
+    }
+    let _ = word.text(mut stage, mut v, "${key}_l", c.x_label, r.x + r.w, low + 30.0, c.size, QUIET, Align.Right)
+    let lx = word.text(mut stage, mut v, "${key}_n", c.label, r.x, r.y - 24.0, c.size, QUIET) + (if c.label.len > 0 { 26.0 } else { 0.0 })
+    for i in 0..c.curves.len() {
+        let k = c.curves[i]
+        let drawn = if k.at == 0 { 1.0 } else { bloodshot.smoother(bloodshot.ramp(t, k.at, bloodshot.ms(1300))) }
+        let pts: Vec<ui.canvas.Pt> = []
+        for j in 0..k.points.len() { pts.push(c.point(k.points[j].0, k.points[j].1)) }
+        p.line(mut v, "${key}_c$i", pts, LineLook { ink: k.ink, width: 1.4, dashed: k.dashed, drawn, round: true })
+        let q = p.faded(if k.at == 0 { on } else { show(t, k.at, 300) })
+        q.line(mut v, "${key}_k$i", [pt(lx, r.y - 24.0), pt(lx + 15.0, r.y - 24.0)], LineLook { ink: k.ink, width: 1.4, dashed: k.dashed })
+        lx = q.text(mut stage, mut v, "${key}_m$i", k.name, lx + 21.0, r.y - 24.0, c.size, PAPER) + 22.0
+    }
+    if head is .Some(h) && up > 0.004 {
+        let mark = p.faded(up)
+        let top = c.point(h, c.y.1)
+        mark.line(mut v, "${key}_hd", [pt(top.x, low), pt(top.x, r.y - 8.0)], LineLook { ink: bloodshot.mix_color(BLACK, AMBER, 0.45), width: 0.8 })
+        let s = digits(h, c.decimals_x + 1)
+        let w = wide(s, c.size) + 8.0
+        mark.box(mut stage, mut v, "${key}_hc", ui.Rect.new(top.x - w * 0.5, low + 5.0, w, 14.0), BoxLook { fill: AMBER, width: 0.0, radius: 2.5 })
+        let _ = mark.text(mut stage, mut v, "${key}_ht", s, top.x, low + 12.0, c.size, BLACK, Align.Center)
+        for i in 0..c.curves.len() {
+            if c.curves[i].at > 0 && t < c.curves[i].at + bloodshot.ms(1300) { continue }
+            let at = c.point(h, c.curves[i].value(h))
+            mark.box(mut stage, mut v, "${key}_o$i", ui.Rect.new(at.x - 4.5, at.y - 4.5, 9.0, 9.0), BoxLook { fill: BLACK, width: 0.0, radius: 4.5 })
+            mark.box(mut stage, mut v, "${key}_q$i", ui.Rect.new(at.x - 3.0, at.y - 3.0, 6.0, 6.0), BoxLook { fill: c.curves[i].ink, width: 0.0, radius: 3.0 })
+        }
+    }
+}
+
+/// A stretch of work on a lane: seconds `from` to `to`.
+pub struct Stretch { pub from: f32, pub to: f32, pub ink: ui.Color = BLUE, pub text: str = "" }
+pub struct Lane { pub name: str, pub spans: Vec<Stretch> }
+
+/// Lanes under one clock: what runs when, side by side. A line reads the time and what has not come yet is dim.
+pub struct Lanes { pub x: f32, pub y: f32, pub w: f32, pub names: f32 = 110.0, pub until: f32, pub ticks: u64 = 5, pub lanes: Vec<Lane>, pub row: f32 = 26.0, pub size: f32 = 11.0, pub at: u64 = 0 }
+
+/// `now` is the reading line's time in seconds.
+pub fn Pen.lanes(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, c: Lanes, now: f32) {
+    let on = if c.at == 0 { 1.0 } else { show(t, c.at, 400) }
+    if p.blank() || on <= 0.0 { return }
+    let q = p.faded(on)
+    let x0 = c.x + c.names
+    let w = c.w - c.names
+    let low = c.y + c.row * c.lanes.len().to_f32()
+    let read = x0 + w * ui.clamp01(now / c.until)
+    for i in 0..c.ticks + 1 {
+        let u = i.to_f32() / c.ticks.to_f32()
+        let x = x0 + w * u
+        q.line(mut v, "${key}_t$i", [pt(x, c.y - 5.0), pt(x, low)], LineLook { ink: ui.Color.srgb(28u8, 28u8, 29u8, 1.0), width: 0.6 })
+        let _ = q.faded(soft(((x - read).abs() - 14.0) / 28.0)).text(mut stage, mut v, "${key}_n$i", "${digits(c.until * u, 0)}s", x, c.y - 14.0, c.size * 0.88, QUIET, Align.Center)
+    }
+    for i in 0..c.lanes.len() {
+        let l = c.lanes[i]
+        let y = c.y + c.row * (i.to_f32() + 0.5)
+        let _ = q.text(mut stage, mut v, "${key}_l$i", l.name, c.x, y, c.size, PAPER)
+        q.line(mut v, "${key}_r$i", [pt(c.x, y + c.row * 0.5), pt(x0 + w, y + c.row * 0.5)], LineLook { ink: ui.Color.srgb(28u8, 28u8, 29u8, 1.0), width: 0.6 })
+        for k in 0..l.spans.len() {
+            let s = l.spans[k]
+            let (a, b) = (x0 + w * s.from / c.until, x0 + w * s.to / c.until)
+            let h = c.row * 0.56
+            q.box(mut stage, mut v, "${key}_a${i}_$k", ui.Rect.new(a, y - h * 0.5, b - a, h), BoxLook { fill: bloodshot.mix_color(BLACK, s.ink, 0.10), width: 0.0, radius: 2.5 })
+            let done = std.num.min<f32>(read, b) - a
+            if done > 0.1 { q.faded(ui.clamp01(done / 12.0)).box(mut stage, mut v, "${key}_d${i}_$k", ui.Rect.new(a, y - h * 0.5, done, h), BoxLook { fill: bloodshot.mix_color(BLACK, s.ink, 0.27), width: 0.0, radius: std.num.min<f32>(2.5, done * 0.5) }) }
+            if s.text.len > 0 { let _ = q.text(mut stage, mut v, "${key}_w${i}_$k", s.text, a + 6.0, y, c.size * 0.88, PAPER) }
+        }
+    }
+    q.line(mut v, "${key}_now", [pt(read, c.y - 6.0), pt(read, low)], LineLook { ink: AMBER, width: 0.9 })
+    // As wide as the last time will be, so the chip stands still while its number grows.
+    let end = "${digits(c.until, 1)}s"
+    let said = "${digits(std.num.clamp<f32>(now, 0.0, c.until), 1)}s"
+    let s = ""
+    for _i in said.len..end.len { s.push(" ") }
+    s.push(said)
+    let long = wide(end, c.size * 0.9) + 8.0
+    q.box(mut stage, mut v, "${key}_nc", ui.Rect.new(read - long * 0.5, c.y - 21.0, long, 14.0), BoxLook { fill: AMBER, width: 0.0, radius: 2.5 })
+    let _ = q.text(mut stage, mut v, "${key}_nt", s, read, c.y - 14.0, c.size * 0.9, BLACK, Align.Center)
+}
+
+test "explain: digits keep their decimals and their sign" {
+    assert digits(0.05, 2) == "0.05" && digits(12.0, 1) == "12.0" && digits(-3.4, 0) == "-3" && digits(1999.6, 0) == "2000"
+}
+
+test "explain: bars sort by the last series" {
+    let c = Bars { x: 0.0, y: 0.0, most: 10.0, series: [("a", BLUE)], rows: [Bar { name: "x", values: [9.0, 5.0] }, Bar { name: "y", values: [1.0, 7.0] }, Bar { name: "z", values: [3.0, 2.0] }] }
+    assert c.rank(0) == 1 && c.rank(1) == 2 && c.rank(2) == 0
+}
+
+test "explain: a curve reads between its points" {
+    let c = Curve { name: "", points: [(0.0, 0.0), (1.0, 10.0), (3.0, 20.0)] }
+    assert c.value(0.5) == 5.0 && c.value(2.0) == 15.0 && c.value(9.0) == 20.0
+}

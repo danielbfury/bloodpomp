@@ -1,0 +1,273 @@
+/// Diagram pieces: cards, wires, packets, icons and room walls. Each takes a `Pen` first, so it
+/// works on the page, in the world and in a room.
+namespace explain
+
+/// A card: a black box with a centered name and, under it, an optional quieter line.
+pub struct Card {
+    pub rect: ui.Rect
+    pub title: str
+    pub note: str = ""
+    pub size: f32 = 12.0
+    pub ink: ui.Color = PAPER
+    /// Use `PAPER` on a colored fill.
+    pub note_ink: ui.Color = QUIET
+    pub look: BoxLook = BoxLook { fill: PANEL }
+}
+
+pub fn Card.middle(c: Card) -> ui.canvas.Pt { pt(c.rect.x + c.rect.w * 0.5, c.rect.y + c.rect.h * 0.5) }
+
+pub fn Pen.card(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, c: Card) {
+    if p.blank() { return }
+    p.box(mut stage, mut v, key, c.rect, c.look)
+    let m = c.middle()
+    let up: f32 = if c.note.len > 0 { c.size * 0.75 } else { 0.0 }
+    let _ = p.text(mut stage, mut v, "${key}_t", c.title, m.x, m.y - up, c.size, c.ink, Align.Center)
+    let _ = p.text(mut stage, mut v, "${key}_n", c.note, m.x, m.y + c.size * 0.85, c.size * 0.88, c.note_ink, Align.Center)
+}
+
+/// A flash that fades from `at`, for an accent of your own. A packet needs none: it brings its own.
+pub fn hit(t: u64, at: u64) -> f32 { bloodshot.flash(t, at, bloodshot.ms(700)) }
+
+/// A message on a wire. Light gathers at the first point and glows on in the box there; a dot flies
+/// with a cooling trail, lighting the borders it nears; it opens into a ring where it lands, and light
+/// floods into the box from that point while its rim flashes (`flash: false` for a quiet landing).
+/// End the wire within `REACH` of each box's edge.
+/// `bend` is the corner radius of the wire, if it has one. A `label` rides above the dot; where it would
+/// cross other words, lower `said`.
+@derive(Copy)
+pub struct Packet { pub at: u64, pub fly_ms: u64 = 700, pub ink: ui.Color = BLUE, pub bend: f32 = 0.0, pub flash: bool = true }
+
+priv const GATHER: u64 = 340
+/// How long the trail takes to cool.
+priv const COOLING: f32 = 450.0
+
+/// When the packet lands. Start what it causes here, never earlier.
+pub fn Packet.lands(k: Packet) -> u64 { k.at + bloodshot.ms(GATHER + k.fly_ms) }
+
+/// How far along its wire the packet is, 0 to 1.
+pub fn Packet.travel(k: Packet, t: u64) -> f32 { glide(t, k.at + bloodshot.ms(GATHER), k.fly_ms) }
+
+pub fn Pen.packet(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, pts: [ui.canvas.Pt], k: Packet, label: str = "", said: f32 = 1.0) {
+    if p.blank() || t < k.at || pts.len < 2 { return }
+    let wire = legs(pts, k.bend)
+    let path = trace(wire)
+    p.cast_light(mut stage, mut v, key, k.lamps(t, path))
+    let land = k.lands()
+    p.strike(mut stage, Strike { at: path[path.len() - 1], age: since(t, land), power: if k.flash { 1.0 } else { 0.5 }, ink: k.ink })
+    if t >= land + bloodshot.ms(LANDING) { return }
+    // Nearly white: the tone is in the trail and in the light.
+    let ink = bloodshot.mix_color(k.ink, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0.8)
+    let head = along(path, k.travel(t))
+    let g = 1.0 - bloodshot.ramp(t, k.at, bloodshot.ms(GATHER))
+    g = 1.0 - g * g * g
+    let sk = bloodshot.Sketch.new()
+    if g < 1.0 { p.halo(mut sk, head, 5.0 + 9.8 * (1.0 - g), 0.5 * std.f32.sin(3.1415927 * g), ink) }
+    // The trail cools with the time since the dot passed, so it is long in mid-flight and short at the
+    // ends, and still cools after the landing.
+    let parts: u64 = 24
+    let sheet: u64 = 0
+    for i in 0..parts {
+        let ago = COOLING * i.to_f32() / parts.to_f32()
+        let (from, to) = (bloodshot.ms((ago + COOLING / parts.to_f32()).to_u64()), bloodshot.ms(ago.to_u64()))
+        let a = if t > from { k.travel(t - from) } else { 0.0 }
+        let b = if t > to { k.travel(t - to) } else { 0.0 }
+        if b - a <= 0.0001 { continue }
+        let heat = 0.7 * std.f32.pow(1.0 - (i.to_f32() + 0.5) / parts.to_f32(), 1.7)
+        for w in 0..11 {
+            // Ten steps of glow, then the core.
+            let core = w == 10
+            let width = if core { 1.3 } else { 18.0 * (10.0 - w.to_f32()) / 10.0 }
+            let glow = if core { std.num.min<f32>(1.5 * heat, 1.0) } else { veil(w, 10, 0.18 * heat) }
+            if sk.n + wire.len() > STROKES {
+                paint(mut v, "${key}_trail$sheet", sk)
+                sk = bloodshot.Sketch.new()
+                sheet += 1
+            }
+            p.stretch(mut sk, wire, a, b, ui.canvas.StrokeStyle { width: width * p.scale, ink: bloodshot.with_alpha(k.ink, glow * p.alpha) })
+        }
+    }
+    if sk.n > 0 {
+        paint(mut v, "${key}_trail$sheet", sk)
+        sk = bloodshot.Sketch.new()
+    }
+    if t >= land {
+        // The dot is the ring: it opens, grows a little and goes out.
+        let u = bloodshot.ramp(t, land, bloodshot.ms(LANDING))
+        let open = soft(u / 0.24)
+        let left = 1.0 - u
+        sk.arc(bloodshot.ArcSpec { center: p.point(head.x, head.y), radius: (1.4 + 1.4 * open + 6.4 * (1.0 - left * left)) * p.scale }, ui.canvas.StrokeStyle {
+            width: (2.8 - 1.75 * open) * p.scale, ink: bloodshot.with_alpha(ink, (1.0 - 0.734 * open) * std.f32.pow(left, 2.52) * p.alpha)
+        })
+    } else {
+        if g >= 1.0 { p.halo(mut sk, head, 13.0, 0.5, k.ink) }
+        sk.arc(bloodshot.ArcSpec { center: p.point(head.x, head.y), radius: 1.4 * g * p.scale }, ui.canvas.StrokeStyle {
+            width: 2.8 * g * p.scale, ink: bloodshot.with_alpha(ink, std.f32.pow(g, 1.5) * p.alpha)
+        })
+    }
+    paint(mut v, "${key}_dot", sk)
+    // The label comes in once the dot is under way and leaves with the ring.
+    let seen = said * soft(k.travel(t) / 0.1) * (1.0 - soft(bloodshot.ramp(t, land, bloodshot.ms(LANDING)) / 0.4))
+    if label.len > 0 && seen > 0.01 {
+        let w = wide(label, 9.5) + 5.0
+        p.faded(seen).box(mut stage, mut v, "${key}_back", ui.Rect.new(head.x - w * 0.5, head.y - 20.0, w, 13.0), BoxLook { fill: bloodshot.with_alpha(BLACK, 0.85), width: 0.0, radius: 3.0 })
+        let _ = p.faded(seen).text(mut stage, mut v, "${key}_label", label, head.x, head.y - 13.5, 9.5, k.ink, Align.Center)
+    }
+}
+
+/// Opacity to add at step `i` of `n`, from the outside in, so that stacked steps fade smoothly from
+/// `peak` at the center to nothing at the edge.
+pub fn veil(i: u64, n: u64, peak: f32) -> f32 {
+    let step = 1.0 / n.to_f32()
+    let under = peak * std.f32.pow(i.to_f32() * step, 2.6)
+    1.0 - (1.0 - peak * std.f32.pow((i + 1).to_f32() * step, 2.6)) / (1.0 - under)
+}
+
+/// A soft disc of radius `r`, in strokes, so it keeps its place among the other lines.
+pub fn Pen.halo(p: Pen, mut sk: bloodshot.Sketch, at: ui.canvas.Pt, r: f32, a: f32, c: ui.Color) {
+    if a <= 0.004 { return }
+    for i in 0..26 {
+        let q = r * (26.0 - i.to_f32()) / 26.0
+        sk.arc(bloodshot.ArcSpec { center: p.point(at.x, at.y), radius: q * 0.5 * p.scale }, ui.canvas.StrokeStyle { width: q * p.scale, ink: bloodshot.with_alpha(c, veil(i, 26, a) * p.alpha) })
+    }
+}
+
+/// A straight leg of a wire from `a` to `c`, or a corner turned around `b`.
+@derive(Copy)
+priv struct Leg { a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, turn: bool }
+
+priv fn Leg.at(o: Leg, u: f32) -> ui.canvas.Pt {
+    if !o.turn { return pt(o.a.x + (o.c.x - o.a.x) * u, o.a.y + (o.c.y - o.a.y) * u) }
+    let (x, y, z) = ((1.0 - u) * (1.0 - u), 2.0 * u * (1.0 - u), u * u)
+    pt(o.a.x * x + o.b.x * y + o.c.x * z, o.a.y * x + o.b.y * y + o.c.y * z)
+}
+
+/// `pts` with each corner turned on a radius of `r`, as `Pen.line` draws it with that `bend`.
+priv fn legs(pts: [ui.canvas.Pt], r: f32) -> Vec<Leg> {
+    let out: Vec<Leg> = []
+    let from = pts[0]
+    for i in 1..pts.len - 1 {
+        let (a, b, c) = (pts[i - 1], pts[i], pts[i + 1])
+        let (d, e) = (ui.canvas.Pt.dist(a, b), ui.canvas.Pt.dist(b, c))
+        let k = std.num.min<f32>(r, std.num.min<f32>(d, e) * 0.5)
+        if k <= 0.01 {
+            out.push(Leg { a: from, b, c: b, turn: false })
+            from = b
+            continue
+        }
+        let (m, n) = (pt(b.x + (a.x - b.x) * k / d, b.y + (a.y - b.y) * k / d), pt(b.x + (c.x - b.x) * k / e, b.y + (c.y - b.y) * k / e))
+        out.push(Leg { a: from, b: m, c: m, turn: false })
+        out.push(Leg { a: m, b, c: n, turn: true })
+        from = n
+    }
+    out.push(Leg { a: from, b: from, c: pts[pts.len - 1], turn: false })
+    out
+}
+
+/// The points along `o`: a corner in six steps.
+priv fn trace(o: Vec<Leg>) -> Vec<ui.canvas.Pt> {
+    let out: Vec<ui.canvas.Pt> = [o[0].a]
+    for i in 0..o.len() {
+        if o[i].turn { for j in 1..7 { out.push(o[i].at(j.to_f32() / 6.0)) } } else { out.push(o[i].c) }
+    }
+    out
+}
+
+/// Adds the part of a wire from `start` to `end` (0 to 1) as few strokes, each corner a true curve, so
+/// a wide translucent one shows no seams.
+priv fn Pen.stretch(p: Pen, mut sk: bloodshot.Sketch, o: Vec<Leg>, start: f32, end: f32, st: ui.canvas.StrokeStyle) {
+    let total = length(trace(o))
+    let from: f32 = 0.0
+    for i in 0..o.len() {
+        let long = length(trace([o[i]]))
+        if long <= 0.0001 { continue }
+        let (u0, u1) = (ui.clamp01((start * total - from) / long), ui.clamp01((end * total - from) / long))
+        from += long
+        if u1 <= u0 { continue }
+        let (a, c) = (o[i].at(u0), o[i].at(u1))
+        if o[i].turn {
+            // The control point of a stretch of a quadratic: where its end tangents meet.
+            let (x, y, z) = ((1.0 - u0) * (1.0 - u1), u0 * (1.0 - u1) + u1 * (1.0 - u0), u0 * u1)
+            let b = pt(o[i].a.x * x + o[i].b.x * y + o[i].c.x * z, o[i].a.y * x + o[i].b.y * y + o[i].c.y * z)
+            sk.bezier(p.point(a.x, a.y), p.point(b.x, b.y), p.point(c.x, c.y), st)
+        } else {
+            sk.line(p.point(a.x, a.y), p.point(c.x, c.y), st)
+        }
+    }
+}
+
+/// The icons a film uses, read once when the scene is built. Names are the files in `kit/icons`.
+pub struct Icons { priv names: Vec<str>, priv docs: Vec<bloodshot.SvgDocument> }
+
+pub fn Icons.load(names: Vec<str>) -> Icons needs { std.sys.Fs } fails { bloodshot.Error } {
+    let docs: Vec<bloodshot.SvgDocument> = []
+    for i in 0..names.len() {
+        let path = "$HOME/icons/${names[i]}.svg"
+        let src = try { std.sys.Fs.read_text(path)? } catch {
+            _ => { fail bloodshot.Error { kind: bloodshot.ErrorKind.Host, detail: "explain: no icon $path" } }
+        }
+        docs.push(bloodshot.parse_svg(src)?)
+    }
+    Icons { names: names.clone(), docs }
+}
+
+/// Draws icon `name` centered at (`x`, `y`), `size` across. Icons draw above every box.
+pub fn Pen.icon(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, icons: Icons, name: str, x: f32, y: f32, size: f32, ink: ui.Color) {
+    let r = p.rect(ui.Rect.new(x - size * 0.5, y - size * 0.5, size, size))
+    if p.blank() || !on_page(r) { return }
+    for i in 0..icons.names.len() {
+        if icons.names[i] != name { continue }
+        let from = stage.tris.len()
+        try {
+            bloodshot.draw_svg(mut v, mut stage, icons.docs[i], bloodshot.SvgStyle { key: key.clone(), rect: r, opacity: ink.a * p.alpha, tint: .Some(bloodshot.with_alpha(ink, 1.0)) })?
+        } catch {
+            _ => lost(mut v, key)
+        }
+        // The engine paints triangles before any box that follows a line; ask for the last band.
+        for k in from..stage.tris.len() { stage.tris[k] = stage.tris[k].with_band(ui.engine.MAX_DRAW_BAND) }
+        return
+    }
+    lost(mut v, key)
+}
+
+/// The walls of a room, in page points, and three small bars that say which layer this is
+/// (`here` is 0, 1 or 2 from the top; anything else draws none).
+pub fn Pen.walls(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, fill: ui.Color, here: u64 = 9) {
+    p.box(mut stage, mut v, key, ui.Rect.new(65.0, 75.5, 830.0, 395.0), BoxLook { fill, radius: 12.0 })
+    if here > 2 { return }
+    let bars = [APP_FILL, DOMAIN_FILL, INFRA_FILL]
+    let lit = [APP_INK, DOMAIN_INK, INFRA_INK]
+    for i in 0..3 {
+        p.box(mut stage, mut v, "${key}_bar$i", ui.Rect.new(835.0, 89.5 + 10.0 * i.to_f32(), 42.0, 7.0), BoxLook {
+            fill: if i == here { lit[i] } else { bars[i] }, width: 0.0, radius: 2.0
+        })
+    }
+}
+
+test "explain: a packet's effect waits for its flight" {
+    let k = Packet { at: bloodshot.ms(1000), fly_ms: 600 }
+    assert k.lands() == bloodshot.ms(1940)
+}
+
+test "explain: a packet follows the turned corners of its wire, end to end" {
+    let wire = [pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 50.0), pt(160.0, 50.0)]
+    let turned = trace(legs(wire, 8.0))
+    assert turned[0].x == 0.0 && turned[turned.len() - 1].x == 160.0 && turned[turned.len() - 1].y == 50.0
+    // It cuts the corner, and never strays from the wire by more than the bend.
+    assert length(turned) < 210.0 && length(turned) > 200.0
+    for i in 0..turned.len() { assert ui.canvas.Pt.dist(turned[i], wire[1]) > 2.5 }
+    assert trace(legs(wire, 0.0)).len() == 4
+}
+
+test "explain: a packet that hops on lights its box twice, once at each door" {
+    let first = Packet { at: 0, fly_ms: 500 }
+    let next = Packet { at: first.lands() + bloodshot.ms(100), fly_ms: 500 }
+    let t = next.at + bloodshot.ms(200)
+    let r = ui.Rect.new(100.0, 0.0, 100.0, 60.0)
+    let come = first.lamps(t, [pt(0.0, 30.0), pt(98.0, 30.0)])
+    let go = next.lamps(t, [pt(202.0, 30.0), pt(300.0, 30.0)])
+    let flood = come[2]
+    let ember = go[1]
+    assert flood.pool && ember.pool && flood.power > 0.1 && ember.power > 0.1
+    assert (contact(r, flood.at) ?? pt(0.0, 0.0)).x == 100.0
+    assert (contact(r, ember.at) ?? pt(0.0, 0.0)).x == 200.0
+}

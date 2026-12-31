@@ -1,0 +1,220 @@
+/// Programs that bend the finished picture: a tape rewind, a pressure wave, a glitch, a magnifying glass.
+/// Each changes only what is already drawn in its group, so call it last: after the page, and in a layer of
+/// its own (`explain.on_top`) if the page uses layers. Needs `shaders: explain.shaders()?`, and `verify` does
+/// not see it. The recipes are psychopomp's.
+namespace explain
+
+pub const REWIND: u32 = 4u32
+priv const WAVE: u32 = 5u32
+priv const GLITCH: u32 = 6u32
+priv const LOUPE: u32 = 7u32
+
+priv const PAGE: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 960.0, h: 540.0 }
+
+/// The tape runs back: a tracking band and a torn seam run over the page for 1.4 s from `at`. Meanwhile
+/// play the scene's own clock backwards: `backwards` gives the time to draw.
+pub fn Pen.rewind(p: Pen, mut stage: bloodshot.Stage, t: u64, at: u64) {
+    let age = since(t, at)
+    if age <= 0.0 || age >= 1.4 { return }
+    let slots: [f32; 16] = [0.0; 16]
+    slots[0] = age
+    stamp(mut stage, REWIND, PAGE, slots, age, p.alpha)
+}
+
+/// The scene's time while a rewind that starts at `at` runs from `from` back to `to`, and goes on from there.
+pub fn backwards(t: u64, at: u64, from: u64, to: u64) -> u64 {
+    if t <= at { return t }
+    let end = at + bloodshot.ms(1400)
+    if t >= end { return to + (t - end) }
+    from - (bloodshot.smoother(bloodshot.ramp(t, at, bloodshot.ms(1400))) * (from - to).to_f32()).to_u64()
+}
+
+/// The push a blast gives the picture: it draws in for an eighth of a second, then a front runs out from
+/// (`x`, `y`) and bends what it passes. `age` is an orb's `burst`.
+pub fn Pen.wave(p: Pen, mut stage: bloodshot.Stage, x: f32, y: f32, age: f32, power: f32 = 1.0) {
+    if age <= 0.0 || age > 2.2 || p.blank() { return }
+    let c = p.point(x, y)
+    let slots: [f32; 16] = [0.0; 16]
+    slots[0] = age
+    slots[1] = c.x
+    slots[2] = c.y
+    slots[3] = p.scale * power
+    stamp(mut stage, WAVE, PAGE, slots, age, p.alpha)
+}
+
+/// A box that glitches: three torn pictures of it in 80 ms from `at`, then still. For something wrong that
+/// shows for a moment, or just before it goes.
+pub fn Pen.glitch(p: Pen, mut stage: bloodshot.Stage, t: u64, at: u64, r: ui.Rect, power: f32 = 1.0) {
+    if t < at || t >= at + bloodshot.ms(81) || p.blank() { return }
+    let q = p.rect(r)
+    let slots: [f32; 16] = [0.0; 16]
+    slots[0] = 1.0 + ((t - at) / bloodshot.ms(27)).to_f32()
+    slots[1] = 8.0 * p.scale * power
+    stamp(mut stage, GLITCH, ui.Rect.new(q.x - 14.0, q.y - 8.0, q.w + 28.0, q.h + 16.0), slots, 0.0, 1.0)
+}
+
+/// A magnifying glass, `w` by `h`, about (`x`, `y`). It shows what lies around (`x`, `y`), or around `look`.
+@derive(Copy)
+pub struct Loupe {
+    pub x: f32
+    pub y: f32
+    pub w: f32 = 84.0
+    pub h: f32 = 84.0
+    pub zoom: f32 = 1.6
+    pub look: Option<ui.canvas.Pt> = .None
+    /// 0 to 1: it comes up. Animate it with `show`.
+    pub up: f32 = 1.0
+}
+
+pub fn Pen.loupe(p: Pen, mut stage: bloodshot.Stage, l: Loupe) {
+    if l.up <= 0.004 || p.blank() { return }
+    let c = p.point(l.x, l.y)
+    let to = if l.look is .Some(q) { p.point(q.x, q.y) } else { c }
+    let k = p.scale * (0.82 + 0.18 * l.up)
+    let (hw, hh) = (l.w * 0.5 * k, l.h * 0.5 * k)
+    let slots: [f32; 16] = [0.0; 16]
+    slots[0] = hw
+    slots[1] = hh
+    slots[2] = 1.0 + (l.zoom - 1.0) * l.up
+    slots[3] = to.x
+    slots[4] = to.y
+    slots[5] = p.scale
+    stamp(mut stage, LOUPE, ui.Rect.new(c.x - hw - 14.0, c.y - hh - 14.0, hw * 2.0 + 28.0, hh * 2.0 + 28.0), slots, 0.0, ui.clamp01(l.up * 1.6))
+}
+
+pub const TAP_MSL: str = "
+// The picture before this pass at a place in pixels: blue, green, red, alpha, 0 to 1.
+static float4 xk_tap(device const uchar4 *src, constant BmCustomUni &u, float2 at) {
+    float2 q = clamp(at - 0.5f, float2(0.0f), float2(float(u.w - 1), float(u.h - 1)));
+    uint2 a = uint2(q), b = min(a + 1, uint2(u.w - 1, u.h - 1));
+    float2 f = q - float2(a);
+    float4 top = mix(float4(src[a.y * u.stride + a.x]), float4(src[a.y * u.stride + b.x]), f.x);
+    float4 low = mix(float4(src[b.y * u.stride + a.x]), float4(src[b.y * u.stride + b.x]), f.x);
+    return mix(top, low, f.y) / 255.0f;
+}
+static uchar4 xk_out(float4 c) { return uchar4(clamp(c, 0.0f, 1.0f) * 255.0f + 0.5f); }
+"
+
+pub const REWIND_MSL: str = "
+static float xk_quint(float x) { float t = clamp(x, 0.0f, 1.0f); return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
+kernel void explain_rewind(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], device const uchar4 *src [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
+    uint2 px; float2 at;
+    if (!xk_at(u, gid, px, at)) return;
+    float age = u.params[0];
+    float amount = xk_quint(age / 0.3f) * xk_quint((1.4f - age) / 0.3f) * u.alpha;
+    if (amount <= 0.0f) return;
+    float2 p = float2(px) + 0.5f;
+    float unit = u.scale * 0.5f;
+    float tape = fract(p.y / float(u.h) + age * 1.7f);
+    float track = exp(-pow(abs(tape - 0.22f) / 0.055f, 2.0f));
+    float seam = exp(-pow(abs(tape - 0.66f) / 0.018f, 2.0f));
+    float row = floor(p.y * 512.0f / float(u.h));
+    float shift = (track * (0.62f + 0.25f * sin(row * 1.9f)) - seam * 0.85f) * 9.0f * amount * unit;
+    // The colors part a little, as on a worn tape.
+    float split = (0.8f + 3.0f * track) * amount * unit;
+    float4 c = xk_tap(src, u, p + float2(shift, 0.0f));
+    c.x = xk_tap(src, u, p + float2(shift + split, 0.0f)).x;
+    c.z = xk_tap(src, u, p + float2(shift - split, 0.0f)).z;
+    float tick = floor(age * 30.0f);
+    float line = floor(p.y / (2.0f * unit));
+    float grain = xk_hash2(float2(floor(p.x / (2.0f * unit)), line + tick * 97.0f));
+    float streak = xk_hash2(float2(floor(p.x / (28.0f * unit)) + tick, line));
+    float snow = 0.55f * (grain * 0.05f + track * grain * 0.85f + seam * 0.55f + step(0.92f, streak) * track * 0.5f) * amount;
+    float dark = (track * 0.16f + (1.0f - step(unit, fmod(p.y, 3.0f * unit))) * 0.055f) * amount;
+    float3 lin = bm_to_lin(c.xyz);
+    // Snow sits on ink only, so an empty page stays clean.
+    float ink = smoothstep(0.004f, 0.03f, dot(lin, float3(0.0722f, 0.7152f, 0.2126f)));
+    lin = lin * (1.0f - clamp(snow * ink + dark, 0.0f, 0.7f)) + float3(0.81f, 0.75f, 0.71f) * snow * ink;
+    img[px.y * u.stride + px.x] = xk_out(float4(bm_to_srgb(lin), c.w));
+}
+"
+
+pub const WAVE_MSL: str = "
+kernel void explain_wave(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], device const uchar4 *src [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
+    uint2 px; float2 at;
+    if (!xk_at(u, gid, px, at)) return;
+    float age = u.params[0];
+    float2 p = float2(px) + 0.5f;
+    float k = u.params[3] * u.scale * 0.5f;
+    float2 d = p - float2(u.params[1], u.params[2]) * u.scale;
+    float far = length(d);
+    float dist = far / k;
+    float t = max(age - 0.12f, 0.0f);
+    float pinch = sin(clamp(age / 0.12f, 0.0f, 1.0f) * 3.14159265f) * exp(-dist * dist / 70000.0f);
+    float band = (dist - 55.0f - 760.0f * pow(t, 0.75f)) / (20.0f + 24.0f * t);
+    float press = exp(-band * band) * exp(-t * 1.8f) * smoothstep(0.0f, 0.05f, t);
+    float push = (15.0f * pinch + 25.0f * band * press) * k * u.alpha;
+    if (abs(push) < 0.02f && press < 0.002f) return;
+    float4 c = xk_tap(src, u, p + d / max(far, 1.0f) * push);
+    float3 lin = bm_to_lin(c.xyz) + float3(0.010f, 0.014f, 0.018f) * press * u.alpha;
+    img[px.y * u.stride + px.x] = xk_out(float4(bm_to_srgb(lin), max(c.w, press * 0.2f)));
+}
+"
+
+pub const GLITCH_MSL: str = "
+kernel void explain_glitch(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], device const uchar4 *src [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
+    uint2 px; float2 at;
+    if (!xk_at(u, gid, px, at)) return;
+    uint seed = uint(u.params[0]);
+    float total = 0.0f, up = 0.0f;
+    for (uint i = 0; i < 7; i++) total += 0.35f + xk_hash(seed, i);
+    float y = (at.y / u.rh_pt + 0.5f) * total;
+    uint band = 0;
+    for (uint i = 0; i < 7; i++) { up += 0.35f + xk_hash(seed, i); if (y < up) { band = i; break; } }
+    float roll = xk_hash(seed * 31u, band + 11u);
+    if (roll < 0.3f) return;
+    float shift = (roll - 0.65f) * 2.0f * u.params[1] * u.scale;
+    float2 p = float2(px) + 0.5f;
+    float4 c = xk_tap(src, u, p - float2(shift, 0.0f));
+    // The colors part on the rows that jump furthest.
+    c.x = xk_tap(src, u, p - float2(shift * 1.35f, 0.0f)).x;
+    c.z = xk_tap(src, u, p - float2(shift * 0.65f, 0.0f)).z;
+    img[px.y * u.stride + px.x] = xk_out(c);
+}
+"
+
+pub const LOUPE_MSL: str = "
+kernel void explain_loupe(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]], device const uchar4 *src [[buffer(2)]], uint2 gid [[thread_position_in_grid]]) {
+    uint2 px; float2 at;
+    if (!xk_at(u, gid, px, at)) return;
+    float2 h = float2(u.params[0], u.params[1]);
+    float r = min(h.x, h.y);
+    float d = xk_box(at, h, r);
+    uint i = px.y * u.stride + px.x;
+    float4 was = float4(src[i]) / 255.0f;
+    float inside = clamp(0.5f - d * u.scale, 0.0f, 1.0f);
+    // A soft shadow under the glass.
+    float shade = 0.55f * exp(-max(d, 0.0f) / (4.5f * u.params[5]));
+    float4 c = float4(was.xyz * (1.0f - shade * u.alpha), max(was.w, shade * u.alpha));
+    if (inside > 0.0f) {
+        // The way out from the middle: along the rim's own normal, so a long glass bends only at its edge.
+        float2 e = float2(0.5f, 0.0f);
+        float2 n = float2(xk_box(at + e.xy, h, r) - xk_box(at - e.xy, h, r), xk_box(at + e.yx, h, r) - xk_box(at - e.yx, h, r));
+        n = length(n) > 0.0001f ? normalize(n) : float2(0.0f);
+        float bevel = r * 0.28f;
+        float edge = clamp(1.0f + d / bevel, 0.0f, 1.0f);
+        float bend = edge * edge * edge;
+        float2 from = float2(u.params[3], u.params[4]) + at / u.params[2] + n * bend * bevel * 0.55f;
+        float2 spread = n * bend * 0.45f;
+        float4 g = xk_tap(src, u, from * u.scale);
+        g.x = xk_tap(src, u, (from + spread) * u.scale).x;
+        g.z = xk_tap(src, u, (from - spread) * u.scale).z;
+        float3 lin = bm_to_lin(g.xyz) * (1.0f - 0.35f * bend) + 0.004f;
+        // The rim: a bright line, strongest above and below, and a faint shine inside it.
+        float line = exp(-pow(abs(d + 0.6f) / 0.5f, 2.0f));
+        float face = 0.35f + 0.65f * abs(n.y);
+        lin += float3(0.78f, 0.80f, 0.82f) * line * face * 0.75f + 0.05f * bend * max(-n.y, 0.0f);
+        c = mix(c, float4(bm_to_srgb(lin), 1.0f), inside);
+    }
+    img[i] = xk_out(mix(was, c, u.alpha));
+}
+"
+
+test "explain: a rewind runs back to where it should and goes on from there" {
+    let s: u64 = 1_000_000_000
+    assert backwards(2 * s, 3 * s, 3 * s, s) == 2 * s
+    assert backwards(3 * s + bloodshot.ms(1400), 3 * s, 3 * s, s) == s
+    assert backwards(5 * s + bloodshot.ms(1400), 3 * s, 3 * s, s) == 3 * s
+    let mid = backwards(3 * s + bloodshot.ms(700), 3 * s, 3 * s, s)
+    assert mid > s + bloodshot.ms(900) && mid < s + bloodshot.ms(1100)
+}

@@ -1,0 +1,215 @@
+/// The orb: a slow shell of light around something that thinks, waits or fails. Its dots have real places
+/// on a turning sphere and are drawn through a lens; a dark body hides what passes behind them.
+/// The recipe is psychopomp's, whose pixels are half points here.
+namespace explain
+
+@derive(Copy)
+pub struct Orb {
+    pub x: f32
+    pub y: f32
+    pub r: f32 = 75.0
+    pub ink: ui.Color = AMBER
+    pub points: u64 = 720
+    /// Speed of the idle turn: 1 is a slow drift, 0 is still.
+    pub spin: f32 = 1.0
+    /// Radians added to the turn. Animate it for a quick spin.
+    pub turn: f32 = 0.0
+    /// 0 to 1: it brightens. Drive it with `hit`. A light only: the size stays, so wires stay attached.
+    pub pulse: f32 = 0.0
+    /// 0 to 1: it reddens.
+    pub hurt: f32 = 0.0
+    /// 0 to 1: it comes apart and its dots fall. Run it backwards to put it together again.
+    pub shatter: f32 = 0.0
+    /// Seconds since it blew up (`since(t, at)`); below 0 it is whole.
+    pub burst: f32 = -1.0
+}
+
+/// Point `i` of `n` spread evenly over the unit sphere.
+pub fn on_sphere(i: u64, n: u64) -> bloodshot.V3 {
+    let y = 1.0 - 2.0 * i.to_f32() / std.num.max<f32>((n - 1).to_f32(), 1.0)
+    let r = std.f32.sqrt(std.num.max<f32>(1.0 - y * y, 0.0))
+    let a = i.to_f32() * 2.3999631
+    bloodshot.v3(std.f32.cos(a) * r, y, std.f32.sin(a) * r)
+}
+
+/// What a blow does to the shell `angle` radians from where it landed, `age` seconds ago: how far it
+/// moves out (points on a shell of 75), and how much light it gives.
+pub fn ripple(age: f32, angle: f32) -> (f32, f32) {
+    if age < 0.0 || age >= RIPPLE { return (0.0, 0.0) }
+    let attack = 1.0 - std.f32.exp(-age / 0.025)
+    let decay = std.f32.exp(-age / 0.48) * (1.0 - soft((age - 1.0) / 0.4))
+    let d = (angle - 3.6 * age) / 0.22
+    let wave = std.f32.exp(-d * d) * attack * decay
+    let near = std.f32.exp(-(angle / 0.36) * (angle / 0.36)) * attack * std.f32.exp(-age / 0.12)
+    (1.25 * wave - 2.5 * near, 2.2 * wave + 1.2 * near)
+}
+priv const RIPPLE: f32 = 1.4
+
+/// How the orb leans, so that its poles are not flat on.
+priv const LEAN: f32 = 0.42
+
+/// Draw it after the wires and packets that reach it: its body hides the end of the wire, a packet that
+/// lands on its edge sends a ripple over it, and one that passes lights the dots it passes.
+pub fn Pen.orb(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, o: Orb) {
+    let s = bloodshot.secs(t)
+    let pose = Turn { yaw: s * 0.14 * o.spin + o.turn, pitch: LEAN }
+    let n = o.points
+    let dots: Vec<(bloodshot.V3, u64)> = Vec.with_capacity(n)
+    for i in 0..n { dots.push((pose.of(on_sphere(i, n)), i)) }
+    p.shell(mut stage, mut v, key, t, o, dots, true, 1.0)
+}
+
+/// The orb's light and motion on any set of turned points, in units of `o.r`; `kit/form.blood` uses it for
+/// other shapes. `ball`: they lie on the sphere, so they get its dark body and its ripples. `solid`: how much
+/// that body hides.
+pub fn Pen.shell(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, o: Orb, units: Vec<(bloodshot.V3, u64)>, ball: bool, solid: f32) {
+    if p.blank() { return }
+    let blast = Blast.at(o.burst)
+    let q = p.faded(blast.shell)
+    let r = o.r * (1.0 + 0.006 * std.f32.sin(1.4 * bloodshot.secs(t))) * blast.size
+    let broken = if o.burst >= 0.0 { 0.0 } else { ui.clamp01(o.shatter) }
+    let whole = 1.0 - broken
+    let own = bloodshot.mix_color(o.ink, RED, ui.clamp01(o.hurt))
+    if !q.blank() {
+        if ball {
+            let sk = bloodshot.Sketch.new()
+            q.body(mut sk, pt(o.x, o.y), o.r * blast.size, solid * whole)
+            q.halo(mut sk, pt(o.x, o.y), o.r * blast.size * 1.3, (0.03 + 0.09 * o.pulse) * whole, own)
+            paint(mut v, "${key}_body", sk)
+        }
+        let lamps = p.lamps_near(stage, o.x, o.y, o.r)
+        let blows = if ball { p.strikes(stage, o.x, o.y, o.r) } else { [] }
+        // Where each blow points from the middle, tipped toward the viewer so the ripple shows.
+        let ways: Vec<bloodshot.V3> = []
+        for i in 0..blows.len() { ways.push(blow_way(o, blows[i])) }
+        let far: Vec<Dot> = []
+        let near_side: Vec<Dot> = []
+        for i in 0..units.len() {
+            let (u, id) = units[i]
+            let (out, glow) = (0.0f32, ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 })
+            for j in 0..ways.len() {
+                let (move_, light) = ripple(blows[j].age, std.f32.acos(std.num.clamp<f32>(u.unit().dot(ways[j]), -1.0, 1.0)))
+                out += move_ * blows[j].power
+                let k = light * blows[j].power
+                glow = lit_more(glow, bloodshot.mix_color(blows[j].ink, WHITE, 0.35), k)
+            }
+            let at = u.mul(r + out * r / 75.0)
+            if broken > 0.0 {
+                let (a, b, c) = (chance(id, 3u32), chance(id, 7u32), chance(id, 11u32))
+                at = at.mul(1.0 + broken * (0.6 + 2.4 * a)).add(bloodshot.v3(broken * (c - 0.5) * 60.0, broken * broken * (80.0 + 230.0 * b), 0.0))
+            }
+            let near = (1.0 - u.z) * 0.5
+            let k = lens(at.z)
+            let c = pt(o.x + at.x * k, o.y + at.y * k)
+            let alpha = (0.1 + 0.75 * near) * std.f32.pow(whole, 0.7)
+            if alpha < 0.01 { continue }
+            let ink = bloodshot.mix_color(bloodshot.mix_color(o.ink, WHITE, 0.16 * near), RED, ui.clamp01(broken * 2.4 + o.hurt * 0.8))
+            if lamps.len() > 0 { ink = lit_more(ink, p.light_at(lamps, c), 0.85) }
+            ink = lit_more(ink, glow, 1.0)
+            let lift = 0.6 + 0.3 * near + 0.15 * o.pulse
+            // Light past what the screen can show goes into the dot's size.
+            let over = std.num.max<f32>(ink.r, std.num.max<f32>(ink.g, ink.b)) * lift
+            let d = Dot {
+                at: c, r: (0.43 + 0.575 * near) * k * (1.0 + 0.25 * broken * chance(id, 11u32)) * (1.0 + 0.35 * std.num.clamp<f32>(over - 1.0, 0.0, 1.0))
+                ink: ui.Color { r: ui.clamp01(ink.r * lift), g: ui.clamp01(ink.g * lift), b: ui.clamp01(ink.b * lift), a: alpha }
+            }
+            if u.z > 0.0 { far.push(d) } else {
+                // The near half glows a little; under a blow, a lot.
+                let shine = ui.clamp01(0.018 + 0.045 * (over - 0.9)) * alpha
+                if shine > 0.024 {
+                    for w in 0..5 { near_side.push(Dot { at: c, r: d.r * 0.76 * (5 - w).to_f32(), ink: bloodshot.with_alpha(d.ink, veil(w, 5, ui.clamp01(5.0 * shine))) }) }
+                } else { near_side.push(Dot { at: c, r: d.r * 2.4, ink: bloodshot.with_alpha(d.ink, shine) }) }
+                near_side.push(d)
+            }
+        }
+        q.dots(mut v, "${key}_far", far)
+        q.dots(mut v, "${key}_near", near_side)
+        for j in 0..ways.len() {
+            let sk = bloodshot.Sketch.new()
+            q.front(mut sk, o, r, ways[j], blows[j])
+            paint(mut v, "${key}_wave$j", sk)
+        }
+    }
+    if o.burst >= 0.0 { p.blast(mut stage, mut v, "${key}_blast", o, units) }
+}
+
+pub const WHITE: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+
+/// `c` with `k` of `light` added, past white if need be.
+pub fn lit_more(c: ui.Color, light: ui.Color, k: f32) -> ui.Color {
+    ui.Color { r: c.r + light.r * k, g: c.g + light.g * k, b: c.b + light.b * k, a: 1.0 }
+}
+
+pub fn blow_way(o: Orb, s: Strike) -> bloodshot.V3 {
+    let (dx, dy) = (s.at.x - o.x, s.at.y - o.y)
+    let d = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 0.001)
+    bloodshot.v3(dx / d, dy / d, -0.34).unit()
+}
+
+/// The ring of light that runs over the shell from a blow.
+priv fn Pen.front(p: Pen, mut sk: bloodshot.Sketch, o: Orb, r: f32, way: bloodshot.V3, s: Strike) {
+    let angle = 3.6 * s.age
+    let (_, light) = ripple(s.age, angle)
+    let power = light * s.power * 0.55
+    if angle >= 3.1415927 || power < 0.01 { return }
+    let side = if way.y.abs() < 0.9 { bloodshot.v3(0.0, 1.0, 0.0) } else { bloodshot.v3(1.0, 0.0, 0.0) }
+    let a = way.cross(side).unit()
+    let b = way.cross(a)
+    let ink = bloodshot.mix_color(s.ink, WHITE, 0.4)
+    let last = pt(0.0, 0.0)
+    for i in 0..73 {
+        let w = 6.2831855 * i.to_f32() / 72.0
+        let u = way.mul(std.f32.cos(angle)).add(a.mul(std.f32.cos(w)).add(b.mul(std.f32.sin(w))).mul(std.f32.sin(angle)))
+        let k = lens(u.z * r)
+        let at = p.point(o.x + u.x * r * k, o.y + u.y * r * k)
+        // Only the half that faces the viewer.
+        let seen = soft(-u.z / 0.2)
+        if i > 0 && seen > 0.0 {
+            for w in 0..3 {
+                sk.line(last, at, ui.canvas.StrokeStyle { width: (6.0 - 1.8 * w.to_f32()) * p.scale, ink: bloodshot.with_alpha(ink, ui.clamp01(power * 0.022) * seen * p.alpha) })
+            }
+            sk.line(last, at, ui.canvas.StrokeStyle { width: 0.75 * p.scale, ink: bloodshot.with_alpha(ink, ui.clamp01(power) * seen * p.alpha) })
+        }
+        last = at
+    }
+}
+
+/// The dark body: a disc with a soft edge.
+priv fn Pen.body(p: Pen, mut sk: bloodshot.Sketch, at: ui.canvas.Pt, r: f32, a: f32) {
+    if a <= 0.004 { return }
+    let c = p.point(at.x, at.y)
+    for i in 0..6 {
+        let q = (r + 1.25 - 0.5 * i.to_f32()) * p.scale
+        // Each step adds what brings the stack to its share of `a`.
+        let (under, over) = (a * i.to_f32() / 6.0, a * (i.to_f32() + 1.0) / 6.0)
+        sk.arc(bloodshot.ArcSpec { center: c, radius: q * 0.5 }, ui.canvas.StrokeStyle { width: q, ink: bloodshot.with_alpha(BLACK, (1.0 - (1.0 - over) / (1.0 - under + 0.0001)) * p.alpha) })
+    }
+}
+
+/// Where a blast is, `age` seconds in: the shell shrinks for an eighth of a second, then is gone.
+@derive(Copy)
+pub struct Blast { pub size: f32, pub shell: f32, pub lit: f32, pub out: f32 }
+
+pub fn Blast.at(age: f32) -> Blast {
+    if age < 0.0 { return Blast { size: 1.0, shell: 1.0, lit: 0.0, out: 0.0 } }
+    let out = std.num.max<f32>(age - COLLAPSE, 0.0)
+    let lit = soft(out / 0.065)
+    Blast { size: 1.0 - 0.55 * soft(age / COLLAPSE), shell: 1.0 - lit, lit, out }
+}
+priv const COLLAPSE: f32 = 0.12
+
+test "explain: an orb's points lie on the sphere and are spread evenly" {
+    let mid = bloodshot.v3(0.0, 0.0, 0.0)
+    for i in 0..720 {
+        let p = on_sphere(i, 720)
+        assert (p.length() - 1.0).abs() < 0.001
+        mid = mid.add(p)
+    }
+    assert mid.length() < 2.0
+}
+
+test "explain: a blow starts where it lands, runs over the shell and dies" {
+    assert ripple(0.0, 0.0).1 == 0.0 && ripple(-0.1, 0.0).1 == 0.0 && ripple(1.4, 2.0).1 == 0.0
+    assert ripple(0.06, 0.2).1 > ripple(0.06, 1.5).1 * 100.0
+    assert ripple(0.35, 1.26).1 > ripple(0.35, 0.0).1 * 10.0
+}

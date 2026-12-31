@@ -1,0 +1,192 @@
+/// The beats: what the narration makes appear, and when. Times come from the words.
+namespace bloodshot.abstraction
+
+/// Everything a frame needs to know about when.
+pub struct Beats {
+    // The interface.
+    drawn: u64, two: u64, pay: u64, refund: u64, what: u64, not_how: u64, tag: u64
+    // Three ways to pay.
+    drops: Vec<u64>, sizes: u64, odd: Vec<u64>
+    // Behind the interface.
+    behind: u64, same: u64, checkout: u64, first: explain.Packet, second: explain.Packet
+    // How each one fits.
+    wrap: u64, wires: Vec<Vec<u64>>, hundred: u64, refunds: Vec<u64>, slides: Vec<u64>
+    back: u64, inside: u64, shape: u64, adapter: u64, plug: u64, close: u64
+    // The gift card.
+    outro: u64, gift: u64, more: u64, still: explain.Packet, last: u64
+}
+
+priv const LEAD: u64 = 800_000_000
+/// The code starts here, over the end of the closing camera move.
+priv const CODE: u64 = 98_683_000_000
+priv const ZOOM_MS: u64 = 1150
+priv const DIP_MS: u64 = 700
+priv const OUTRO_LONG: u64 = 11_959_000_000
+
+priv fn later(at: u64, ms: u64) -> u64 { at + bloodshot.ms(ms) }
+
+/// A packet that leaves at `at`: its light gathers just before.
+priv fn pay_at(at: u64) -> explain.Packet { explain.Packet { at: at - bloodshot.ms(340), fly_ms: 1300, bend: 5.0 } }
+
+priv fn beats(mut o: explain.Voice) -> Beats fails { bloodshot.Error } {
+    let gap = [1000u64, 1000, 3000, 1200, 1200, 1200]
+    let ids = ["interface", "providers", "implements", "fit-stripe", "fit-wise", "fit-paypal", "fit-summary"]
+    let from: Vec<u64> = [LEAD]
+    let end = LEAD
+    for i in 0..7 {
+        end = o.place(ids[i], from[i])?
+        if i < 6 { from.push(later(end, gap[i])) }
+    }
+    bloodshot.code_walk.narrate(mut o, CODE)?
+    let outro = CODE + bloodshot.code_walk.DURATION - bloodshot.ms(DIP_MS)
+    let _ = o.place("outro", later(outro, 1000))?
+    let first = pay_at(o.at("implements", "which one is behind it")?)
+    let still = pay_at(o.at("outro", "doesn't move")?)
+    Beats {
+        drawn: o.at("interface", "interface")?, two: o.at("interface", "two functions")?
+        pay: o.at("interface", "One called Pay")?, refund: o.at("interface", "One called Refund")?
+        what: o.at("interface", "what has to happen")?, not_how: o.at("interface", "not how")?, tag: o.at("interface", "abstraction")?
+        drops: [o.at("providers", "Stripe, for cards")?, o.at("providers", "Wise, for bank transfers")?, o.at("providers", "And PayPal")?]
+        sizes: o.at("providers", "different size")?
+        odd: [o.at("providers", "Charge")?, o.at("providers", "Send Money")?, o.at("providers", "Create Order")?]
+        behind: o.at("implements", "sit behind")?, same: o.at("implements", "they all look the same")?, checkout: o.at("implements", "checkout")?
+        first, second: pay_at(later(first.lands(), 500))
+        wrap: o.at("fit-stripe", "We wrap it")?
+        wires: [
+            [o.at("fit-stripe", "calls Charge")?]
+            [o.at("fit-wise", "log in first")?, o.at("fit-wise", "sends the money")?]
+            [o.at("fit-paypal", "connects")?, o.at("fit-paypal", "creates an order")?, o.at("fit-paypal", "confirms it")?]
+        ]
+        hundred: o.at("fit-stripe", "multiply by a hundred")?
+        refunds: [o.at("fit-stripe", "calls Reverse")?, o.at("fit-wise", "cancels the transfer")?, o.at("fit-paypal", "returns the money")?]
+        slides: [from[4] - bloodshot.ms(1000), from[5] - bloodshot.ms(1000)]
+        back: from[6] - bloodshot.ms(1000), inside: o.at("fit-summary", "on the inside")?, shape: o.at("fit-summary", "One shape")?
+        adapter: o.at("fit-summary", "adapter")?, plug: o.at("fit-summary", "travel plug")?, close: later(end, 800)
+        outro, gift: o.at("outro", "gift card")?, more: o.at("outro", "One more adapter")?
+        still, last: std.num.max<u64>(o.at("outro", "abstraction")?, later(still.lands(), 300))
+    }
+}
+
+/// When provider `i` fits: both its calls have landed.
+pub fn Beats.fits(b: Beats, i: u64) -> u64 { later(b.refunds[i], 900) }
+
+/// On at `at`, off again from `off`.
+priv fn lit(t: u64, at: u64, off: u64) -> f32 { explain.glide(t, at, 200) * (1.0 - explain.glide(t, std.num.max<u64>(off, later(at, 300)), 500)) }
+
+priv fn story(t: u64, b: Beats) -> Look {
+    let both = std.num.max<u64>(b.what, later(b.refund, 1000))
+    let gone = 1.0 - explain.glide(t, b.shape, 500)
+    let provs: Vec<Prov> = []
+    let all = providers()
+    for i in 0..3 {
+        // Quiet behind the interface, bright again when its turn comes.
+        let turn = later(if i == 0 { b.wrap } else { b.slides[i - 1] }, 300)
+        let at = later(b.behind, 120 * i)
+        let pay_drawn: Vec<f32> = []
+        let steps: Vec<f32> = []
+        for n in 0..b.wires[i].len() {
+            pay_drawn.push(explain.draw_on(t, b.wires[i][n], if i == 2 { 600 } else { 700 }))
+            steps.push(explain.glide(t, later(b.wires[i][n], if i == 2 { 400 } else { 500 }), 300))
+        }
+        let landed = if i == 0 { b.first.lands() } else if i == 2 { b.second.lands() } else { explain.NEVER }
+        let flying = if i == 0 { b.first.at } else { b.second.at }
+        // Up close these words would crowd the header; a packet's name needs their place.
+        let word = explain.glide(t, later(b.behind, if i == 0 { 1200 } else { 1300 }), 400) * (1.0 - explain.glide(t, b.wrap, 300) + explain.glide(t, later(b.back, 800), 400))
+        if i != 1 { word *= 1.0 - 0.8 * explain.glide(t, later(flying, 900), 300) * (1.0 - explain.glide(t, later(landed, 300), 400)) }
+        provs.push(Prov {
+            drops: b.drops[i]
+            box: 1.0 - 0.72 * explain.glide(t, b.same, 600) * (1.0 - explain.glide(t, turn, 600))
+            box_glow: 0.8 * (explain.hit(t, later(b.sizes, 150 * i)) + explain.hit(t, later(b.inside, 150 * i)))
+            odd: explain.glide(t, b.odd[i], 300)
+            frame_drawn: explain.draw_on(t, at, 800)
+            frame_glow: 0.4 * (explain.hit(t, later(b.same, 300)) + explain.hit(t, b.shape) + (if i == 0 { explain.hit(t, later(b.close, 1200)) } else { 0.0 }))
+            plugs: explain.glide(t, later(at, 500), 300)
+            link_drawn: explain.draw_on(t, later(at, 700), 600), link_word: word
+            title: explain.glide(t, later(turn, 500), 400)
+            tag: explain.glide(t, later(b.adapter, 100 * i), 300)
+            plug: explain.glide(t, later(b.plug, 100 * i), 250)
+            pay_drawn, steps, refund_drawn: explain.draw_on(t, b.refunds[i], 700), wires: gone
+            check: explain.glide(t, later(b.fits(i), 100), 300) * gone
+            ok: explain.hit(t, landed) + 0.8 * explain.glide(t, b.fits(i), 400) * gone
+            route: explain.glide(t, flying, 300) * (1.0 - explain.glide(t, later(landed, 200), 500)) * (if i == 1 { 0.0 } else { 1.0 })
+        })
+    }
+    let title = later(b.drawn, 300)
+    let seat = explain.glide(t, b.checkout, 350)
+    Look {
+        iface_drawn: explain.draw_on(t, b.drawn, 900), iface_fill: explain.glide(t, later(b.drawn, 400), 500)
+        lines: [explain.typed("IPayment", t, title, 18.0), explain.typed("Pay(amount)", t, b.two, 16.0), explain.typed("Refund(id)", t, b.two, 16.0)]
+        title: explain.glide(t, title, 150), rows: explain.glide(t, b.two, 150)
+        pay_lit: std.num.max<f32>(lit(t, b.pay, b.refund), lit(t, both, later(b.not_how, 600)))
+        refund_lit: std.num.max<f32>(lit(t, b.refund, b.what - bloodshot.ms(500)), lit(t, both, later(b.not_how, 600)))
+        sockets: explain.glide(t, later(b.two, 800), 350), socket_words: explain.glide(t, later(b.two, 900), 350)
+        body_drawn: explain.draw_on(t, b.not_how, 700), body_word: explain.glide(t, later(b.not_how, 300), 400)
+        tag_drawn: explain.draw_on(t, b.tag, 500), tag_word: explain.glide(t, later(b.tag, 100), 300)
+        tag_glow: 0.4 * explain.hit(t, later(b.tag, 300)), tag_note: explain.glide(t, later(b.tag, 400), 400)
+        checkout: seat, checkout_y: -12.0 * (1.0 - bloodshot.spring_step(t, b.checkout, 0.45))
+        link_drawn: explain.draw_on(t, later(b.checkout, 500), 400)
+        hundred: explain.glide(t, b.hundred, 300) * gone
+        provs
+    }
+}
+
+/// The picture the story left, and then a fourth way to pay.
+priv fn outro(t: u64, b: Beats) -> Look {
+    let shift = explain.glide(t, b.gift, 1200)
+    let provs: Vec<Prov> = []
+    for i in 0..3 {
+        // The old line up goes as the adapter moves; a new one is drawn from its new place.
+        let redraw = later(b.gift, 1200)
+        let old = t < redraw
+        provs.push(Prov {
+            dx: -135.0 * shift, frame_drawn: 1.0, plugs: 1.0, title: 1.0, tag: 1.0, plug: 1.0
+            link_drawn: if old { 1.0 } else { explain.draw_on(t, redraw, 500) }
+            link: if old { 1.0 - explain.glide(t, b.gift, 300) } else { 1.0 }
+            link_word: 1.0 - explain.glide(t, b.gift, 300)
+        })
+    }
+    let in = explain.glide(t, later(b.more, 400), 300)
+    let named = explain.glide(t, later(b.more, 600), 300)
+    provs.push(Prov {
+        drops: later(b.gift, 600), frame_drawn: explain.draw_on(t, b.more, 700), plugs: in, title: in, tag: named, plug: named
+        link_drawn: explain.draw_on(t, later(b.more, 600), 500), link_word: explain.glide(t, later(b.more, 1000), 400)
+        ok: explain.hit(t, b.still.lands())
+        route: explain.glide(t, b.still.at, 300) * (1.0 - explain.glide(t, later(b.still.lands(), 200), 500))
+    })
+    Look { provs, tag_glow: 0.5 * explain.hit(t, b.last), iface_glow: 0.35 * explain.hit(t, later(b.last, 100)) }
+}
+
+/// The story's camera: close on the interface, back for the room it needs, then from provider to provider,
+/// and last through the Stripe adapter into its code.
+priv fn camera(b: Beats) -> explain.Camera {
+    let c = explain.Camera { start: explain.Cam { x: 480.0, y: 175.0, z: 175.0 } }
+    let near: f32 = 350.0
+    let _ = c.glide(later(b.tag, 700), 1600, explain.Cam {})
+    let _ = c.glide(b.wrap, 1400, explain.Cam { x: 210.0, y: 350.0, z: near })
+    let _ = c.glide(b.slides[0], 1400, explain.Cam { x: 480.0, y: 350.0, z: near })
+    let _ = c.glide(b.slides[1], 1400, explain.Cam { x: 750.0, y: 350.0, z: near })
+    let _ = c.glide(b.back, 1600, explain.Cam {})
+    let rest = c.glide(b.close, 1600, explain.Cam { x: 318.0, y: 318.0, z: 210.0 })
+    let frame = c.pen(rest).rect(providers()[0].frame())
+    c.exit = .Some(explain.Into { at: CODE, dur: bloodshot.ms(ZOOM_MS), focus: frame })
+    c
+}
+
+priv fn outro_camera(b: Beats) -> explain.Camera {
+    let c = explain.Camera {}
+    let _ = c.glide(b.gift, 1400, explain.Cam { z: -150.0 })
+    c
+}
+
+priv fn story_feet(b: Beats) -> Vec<explain.Foot> {
+    [
+        explain.Foot { at: later(b.tag, 500), text: "an interface says ", more: ["what", ", not how"], until: b.drops[0] - bloodshot.ms(2080) }
+        explain.Foot { at: b.odd[0], text: "three providers · ", more: ["none of them say Pay"], tone: explain.Tone.Warn, until: b.behind - bloodshot.ms(2120) }
+        explain.Foot { at: later(b.checkout, 600), text: "checkout only knows ", more: ["IPayment"], until: b.wrap - bloodshot.ms(3280) }
+        explain.Foot { at: later(b.shape, 300), text: "different inside · ", more: ["one shape outside"], until: b.close }
+    ]
+}
+
+priv fn outro_feet(b: Beats) -> Vec<explain.Foot> {
+    [explain.Foot { at: later(b.still.at, 640), text: "one more adapter · ", more: ["checkout unchanged"], tone: explain.Tone.Success }]
+}

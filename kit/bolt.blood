@@ -1,0 +1,296 @@
+/// Lightning: for a failure, a kill, an attack, or a wire that carries too much. A dim leader feels its way
+/// out for four frames, then the channel flashes white, strikes again a few frames apart, and cools.
+/// The recipe is psychopomp's, whose pixels are half points here.
+namespace explain
+
+@derive(Copy)
+pub struct Bolt {
+    /// When it sets out. It lands 75 ms later (`lands`).
+    pub at: u64 = NEVER
+    pub strikes: u64 = 3
+    pub ink: ui.Color = BLUE
+    /// 0 is a bare channel, 1 has about seven side branches.
+    pub branches: f32 = 0.8
+    pub seed: u64 = 1
+    /// Above 0 an arc stays alight between the two ends, for as long as you say. 0 to 1.
+    pub hum: f32 = 0.0
+}
+
+priv const LEADER: f32 = 0.075
+priv const COOL: f32 = 0.6
+
+/// When the bolt strikes: start here what it causes.
+pub fn Bolt.lands(b: Bolt) -> u64 { b.at + 75_000_000 }
+
+/// When stroke `k` hits, in seconds after the bolt set out.
+priv fn Bolt.hits(b: Bolt, k: u64) -> f32 {
+    let s = LEADER
+    for i in 0..k { s += 0.045 + 0.065 * chance(b.seed, 101u32 + i.to_u32()) }
+    s
+}
+
+/// How white the channel of stroke `k` still is, `s` seconds after it hit, and how much it still glows.
+priv fn Bolt.heat(b: Bolt, k: u64, s: f32) -> (f32, f32) {
+    if s < 0.0 || s >= COOL { return (0.0, 0.0) }
+    let power = if k == 0 { 1.0 } else { 0.55 + 0.4 * chance(b.seed, 211u32 + k.to_u32()) }
+    let rest = 1.0 - soft((s - 0.3) / 0.3)
+    (power * (if s < 0.014 { 1.0 } else { std.f32.exp(-(s - 0.014) / 0.03) }) * rest, 0.45 * power * std.f32.exp(-s / 0.065) * rest)
+}
+
+/// How brightly the standing arc burns: it flickers with its strikes.
+priv fn Bolt.arc(b: Bolt, t: u64) -> f32 {
+    if b.hum <= 0.0 { return 0.0 }
+    let flicker = chance((bloodshot.secs(t) * 24.0).to_u64(), 0x7f4au32 ^ b.seed.to_u32())
+    if flicker >= 0.12 * (1.2 - b.hum) { 0.75 * b.hum * (0.6 + 0.4 * flicker) } else { 0.25 * b.hum }
+}
+
+/// How brightly the bolt lights its surroundings at `t`.
+pub fn Bolt.light(b: Bolt, t: u64) -> f32 {
+    let age = since(t, b.at)
+    let most: f32 = if age >= 0.0 && age < LEADER { 0.25 + 0.2 * age / LEADER } else { 0.0 }
+    for k in 0..b.strikes {
+        let (core, glow) = b.heat(k, age - b.hits(k))
+        most = std.num.max<f32>(most, core + 0.6 * glow)
+    }
+    if b.hum > 0.0 { most = std.num.max<f32>(most, b.arc(t)) }
+    most
+}
+
+/// A jagged way from `a` to `b` in `2^levels` steps. `shape` fixes its broad course and `strike` its kinks;
+/// `drift` lets the course wander.
+pub fn jagged(a: ui.canvas.Pt, b: ui.canvas.Pt, levels: u64, shape: u64, strike: u64, wild: f32 = 0.3, drift: f32 = 0.0) -> Vec<ui.canvas.Pt> {
+    let n = 1u64 << levels
+    let long = std.num.max<f32>(ui.canvas.Pt.dist(a, b), 0.01)
+    let (tx, ty) = ((b.x - a.x) / long, (b.y - a.y) / long)
+    let side: Vec<f32> = []
+    let ahead: Vec<f32> = []
+    for _i in 0..n + 1 { side.push(0.0); ahead.push(0.0) }
+    let sway: [f32; 6] = [0.25, 0.4, 0.6, 1.0, 1.0, 1.0]
+    let rough: [f32; 6] = [0.55, 0.8, 1.0, 1.1, 1.2, 1.25]
+    for level in 0..levels {
+        let step = n >> level
+        let half = step / 2
+        let reach = wild * long * rough[level] / (n / step).to_f32()
+        for j in 0..n / step {
+            let (from, to) = (j * step, j * step + step)
+            for axis in 0..2 {
+                let key = j * 977 + level * 13331 + axis * 7
+                let u = chance(strike * 7919 + key, 0x51edu32) * 2.0 - 1.0
+                let fine = (if u < 0.0 { -1.0 } else { 1.0 }) * std.f32.pow(u.abs(), 0.7)
+                let broad = wander(drift + chance(key, 0x2c1bu32) * 7.0, shape * 104729 + key)
+                let d = broad + (fine - broad) * sway[level]
+                if axis == 0 { side[from + half] = (side[from] + side[to]) * 0.5 + d * reach } else { ahead[from + half] = (ahead[from] + ahead[to]) * 0.5 + d * reach * 0.22 }
+            }
+        }
+    }
+    let out: Vec<ui.canvas.Pt> = []
+    for i in 0..n + 1 {
+        let u = long * i.to_f32() / n.to_f32() + ahead[i]
+        out.push(pt(a.x + tx * u - ty * side[i], a.y + ty * u + tx * side[i]))
+    }
+    out
+}
+
+/// Smooth noise from -1 to 1 that passes through a new chance value at every whole `x`.
+pub fn wander(x: f32, salt: u64) -> f32 {
+    let cell = std.f32.floor(x)
+    let i = (cell + 1000.0).to_u64()
+    let (a, b) = (chance(i, salt.to_u32()), chance(i + 1, salt.to_u32()))
+    (a + (b - a) * soft(x - cell)) * 2.0 - 1.0
+}
+
+/// One lit channel. The glow follows a smooth version of the way, so its wide strokes show no joints.
+priv fn channel(mut out: Vec<Streak>, way: Vec<ui.canvas.Pt>, upto: f32, half: f32, taper: f32, core: f32, glow: f32, ink: ui.Color, reach: f32, soft_steps: u64 = 6) {
+    let n = way.len() - 1
+    let last = std.num.min<u64>((upto * n.to_f32()).to_u64(), n)
+    if last == 0 { return }
+    if glow > 0.004 {
+        // Fewer strokes on a small twig: a frame holds 4,096.
+        let step = std.num.max<u64>(if soft_steps < 6 { n / 6 } else { n / 16 }, 1)
+        for w in 0..soft_steps {
+            let a = ui.clamp01(veil(w, soft_steps, ui.clamp01(0.3 * glow)))
+            let width = reach * (soft_steps - w).to_f32() / soft_steps.to_f32() * 2.0
+            let i: u64 = 0
+            while i < last {
+                let j = std.num.min<u64>(i + step, last)
+                let thin = 1.0 - taper * i.to_f32() / n.to_f32()
+                out.push(Streak { a: way[i], b: way[j], width: width * thin, ink: bloodshot.with_alpha(ink, a * thin) })
+                i = j
+            }
+        }
+    }
+    let white = bloodshot.mix_color(ink, WHITE, ui.clamp01(0.35 + 0.65 * core))
+    for i in 0..last {
+        let thin = 1.0 - taper * i.to_f32() / n.to_f32()
+        out.push(Streak { a: way[i], b: way[i + 1], width: half * 4.2 * thin, ink: bloodshot.with_alpha(ink, ui.clamp01(0.3 * core + 0.16 * glow) * thin) })
+    }
+    for i in 0..last {
+        let thin = 1.0 - taper * i.to_f32() / n.to_f32()
+        out.push(Streak { a: way[i], b: way[i + 1], width: half * 2.0 * thin, ink: bloodshot.with_alpha(white, ui.clamp01(1.6 * core + 0.9 * glow) * thin) })
+    }
+}
+
+/// A channel and its forks.
+priv fn Bolt.strands(b: Bolt, mut out: Vec<Streak>, from: ui.canvas.Pt, to: ui.canvas.Pt, strike: u64, upto: f32, core: f32, glow: f32, branches: f32, drift: f32) {
+    let main = jagged(from, to, 6, b.seed, strike, 0.3, drift)
+    let count = (branches * (4.0 + 5.0 * chance(strike, 301u32)) + 0.5).to_u64()
+    let long = ui.canvas.Pt.dist(from, to)
+    for k in 0..count {
+        let salt = 310u32 + k.to_u32() * 13u32
+        let fork = 0.06 + 0.74 * std.f32.pow(chance(strike, salt), 1.3)
+        if fork >= upto { continue }
+        let at = (fork * 64.0).to_u64()
+        let (p, q) = (main[at], main[std.num.min<u64>(at + 2, 64)])
+        let turn = (if chance(strike, salt + 1u32) < 0.5 { -1.0 } else { 1.0 }) * (0.35 + 0.5 * chance(strike, salt + 2u32))
+        let way = std.f32.atan2((q.y - p.y) * 0.6 + (to.y - from.y) / long * 0.4, (q.x - p.x) * 0.6 + (to.x - from.x) / long * 0.4) + turn
+        let reach = long * (0.12 + 0.25 * chance(strike, salt + 3u32)) * (1.0 - 0.5 * fork)
+        let share = 0.4 + 0.25 * chance(strike, salt + 5u32)
+        let twig = jagged(p, pt(p.x + std.f32.cos(way) * reach, p.y + std.f32.sin(way) * reach), 4, b.seed * 31 + k, strike * 37 + k, 0.34)
+        channel(mut out, twig, std.num.min<f32>((upto - fork) / 0.3, 1.0), 0.33 * std.f32.sqrt(share), 0.85, core * share, glow * share, b.ink, 3.5, 4)
+        if chance(strike, salt + 6u32) < 0.45 {
+            let j = 5 + (chance(strike, salt + 7u32) * 6.0).to_u64()
+            let off = way - turn * 1.4
+            let part = reach * (0.35 + 0.25 * chance(strike, salt + 9u32))
+            let sub = jagged(twig[j], pt(twig[j].x + std.f32.cos(off) * part, twig[j].y + std.f32.sin(off) * part), 3, b.seed * 57 + k, strike * 41 + k, 0.34)
+            channel(mut out, sub, if upto >= 1.0 { 1.0 } else { 0.0 }, 0.22, 0.85, core * share * 0.5, glow * share * 0.4, b.ink, 2.0, 2)
+        }
+    }
+    channel(mut out, main, upto, 0.45, 0.2, core, glow, b.ink, 9.0, 8)
+}
+
+/// Strikes from `a` to `b`, from rim to rim: say what it joins (`explain.body(rect)`, `Orb.body`, `Shield.body`,
+/// ...), not where. Both light up where it touches them. Draw it after the boxes and before the orb or shield
+/// it strikes, which ripples.
+pub fn Pen.bolt(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, a: Body, c: Body, b: Bolt) {
+    if p.blank() || (t < b.at && b.hum <= 0.0) { return }
+    let age = since(t, b.at)
+    let s = bloodshot.secs(t)
+    let light = b.light(t)
+    if light <= 0.004 && age >= b.hits(b.strikes - 1) + COOL { return }
+    if p.near_miss(stage, a) || p.near_miss(stage, c) { lost(mut v, "${key}_short") }
+    let ends = joint(a, c)
+    let (from, to) = (ends[0], ends[1])
+    let hum = b.arc(t)
+    // It outshines a packet: both rims blaze where it touches, and it floods in. A leader has not arrived yet.
+    let struck = if age >= LEADER { light } else { hum }
+    let lamps: Vec<Lamp> = [Lamp { at: from, radius: 75.0, power: 1.3 * struck, ink: b.ink }, Lamp { at: to, radius: 90.0, power: 1.6 * struck, ink: b.ink }]
+    if age >= 0.0 && age < LEADER { lamps.push(Lamp { at: pt(from.x + (to.x - from.x) * age / LEADER, from.y + (to.y - from.y) * age / LEADER), radius: 56.0, power: light, ink: b.ink }) }
+    if struck > 0.03 {
+        lamps.push(Lamp { at: from, radius: 60.0, power: 0.5 * struck, ink: b.ink, pool: true })
+        lamps.push(Lamp { at: to, radius: 100.0, power: 0.8 * struck, ink: b.ink, pool: true })
+    }
+    if age >= LEADER && light > hum { lamps.push(Lamp { at: to, radius: REACH + 1.0, power: ui.clamp01(light), ink: b.ink, flash: true }) }
+    p.cast_light(mut stage, mut v, key, lamps)
+    if age >= LEADER { p.strike(mut stage, Strike { at: to, age: age - LEADER, power: 1.2, ink: b.ink }) }
+    let out: Vec<Streak> = []
+    let sk = bloodshot.Sketch.new()
+    if age >= 0.0 && age < LEADER {
+        // It feels its way in whole frames, brightest at its tip.
+        let u = std.num.min<f32>((std.f32.floor(age * 60.0) + 1.0) / 6.0, 0.95)
+        b.strands(mut out, from, to, b.seed * 401, u, 0.12, 0.45, b.branches, 0.0)
+        let way = jagged(from, to, 6, b.seed, b.seed * 401)
+        p.halo(mut sk, way[(u * 64.0).to_u64()], 9.0, 0.6, b.ink)
+        p.halo(mut sk, way[(u * 64.0).to_u64()], 2.2, 0.9, WHITE)
+    }
+    for k in 0..b.strikes {
+        let ago = age - b.hits(k)
+        let (core, glow) = b.heat(k, ago)
+        if core + glow <= 0.01 { continue }
+        b.strands(mut out, from, to, b.seed * 401 + k, 1.0, core, glow + 0.8 * core, b.branches, 0.0)
+        p.halo(mut sk, to, 15.0, ui.clamp01(0.5 * core + 0.12 * glow), b.ink)
+        p.halo(mut sk, to, 4.0, ui.clamp01(core), WHITE)
+        p.halo(mut sk, from, 9.0, ui.clamp01(0.3 * core), b.ink)
+        p.halo(mut sk, from, 2.6, ui.clamp01(0.8 * core), WHITE)
+        // Sparks fly back from the contact, then fall.
+        for i in 0..(if k == 0 { 9u64 } else { 4u64 }) {
+            let salt = (k * 31 + 5).to_u32()
+            let id = b.seed * 97 + i
+            let life = 0.2 + 0.35 * chance(id, salt)
+            if ago < 0.0 || ago >= life { continue }
+            let way = std.f32.atan2(from.y - to.y, from.x - to.x) + (chance(id, salt + 1u32) * 2.0 - 1.0) * 1.25
+            let (speed, drag) = (130.0 + 280.0 * chance(id, salt + 2u32), 2.5 + 2.0 * chance(id, salt + 3u32))
+            let (g0, g1) = (thrown(speed, 0.0, drag, ago - 0.018), thrown(speed, 0.0, drag, ago))
+            let (f0, f1) = (thrown(0.0, 650.0, drag, ago - 0.018), thrown(0.0, 650.0, drag, ago))
+            let u = ago / life
+            let hot = (1.0 - u) * (1.0 - u)
+            out.push(Streak {
+                a: pt(to.x + std.f32.cos(way) * g0, to.y + std.f32.sin(way) * g0 + f0), b: pt(to.x + std.f32.cos(way) * g1, to.y + std.f32.sin(way) * g1 + f1)
+                width: 0.8, ink: bloodshot.with_alpha(bloodshot.mix_color(b.ink, WHITE, hot), 1.0 - soft((u - 0.6) / 0.4))
+            })
+        }
+    }
+    if b.hum > 0.0 {
+        let slot = (s * 24.0).to_u64()
+        let flicker = chance(slot, 0x7f4au32 ^ b.seed.to_u32())
+        if flicker >= 0.12 * (1.2 - b.hum) {
+            let power = b.hum * (0.6 + 0.4 * flicker)
+            b.strands(mut out, from, to, slot * 53 + b.seed, 1.0, 0.7 * power, 0.9 * power, b.branches * 0.4, s * 1.6)
+            for e in 0..2 {
+                let at = if e == 0 { from } else { to }
+                p.halo(mut sk, at, 8.0, 0.3 * power, b.ink)
+                p.halo(mut sk, at, 2.4, ui.clamp01(0.8 * power), WHITE)
+            }
+        }
+    }
+    p.streaks(mut v, "${key}_way", out)
+    paint(mut v, "${key}_ends", sk)
+}
+
+/// Sparks that crawl along an outline, for something charged, overloaded or about to fail. `amount` 0 to 1:
+/// more arcs join as it rises. Give a box's outline with `rim_of`, an orb's with `round_of`.
+pub fn Pen.crackle(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, rim: Vec<ui.canvas.Pt>, amount: f32, ink: ui.Color = BLUE, seed: u64 = 1) {
+    if amount <= 0.0 || p.blank() { return }
+    let s = bloodshot.secs(t)
+    let slot = (s * 30.0).to_u64()
+    let out: Vec<Streak> = []
+    for lane in 0..9u64 {
+        let salt = seed * 131 + lane * 17
+        if chance(salt, 1u32) * 0.9 + 0.05 > amount { continue }
+        let life = 0.22 + 0.35 * chance(salt, 2u32)
+        let phase = s / life + chance(salt, 3u32)
+        let life_no = phase.to_u64()
+        let age = phase - std.f32.floor(phase)
+        let id = salt * 7 + life_no
+        if chance(slot * 9 + lane, 0x5bd1u32 ^ seed.to_u32()) > 0.42 + 0.45 * std.num.min<f32>(amount, 1.0) { continue }
+        let speed = (if chance(id, 4u32) < 0.5 { -1.0 } else { 1.0 }) * (0.05 + 0.12 * chance(id, 5u32))
+        let power = amount * soft(age / 0.12) * (1.0 - soft((age - 0.8) / 0.2)) * (0.55 + 0.45 * chance(slot + salt, 6u32))
+        if power <= 0.01 { continue }
+        let mid = chance(id, 7u32) + speed * age * life
+        let span = (0.035 + 0.05 * chance(id, 8u32)) * (0.75 + 0.25 * amount)
+        let long = length(rim)
+        // The arc's own kinks, laid along the rim.
+        let kinks = jagged(pt(0.0, 0.0), pt(long * span, 0.0), 4, id, slot * 11 + salt, 0.34)
+        let way: Vec<ui.canvas.Pt> = []
+        for i in 0..kinks.len() {
+            let u = mid + (kinks[i].x / long - span * 0.5)
+            u = u - std.f32.floor(u)
+            let (a, b) = (along(rim, u), along(rim, if u > 0.995 { u - 0.004 } else { u + 0.004 }))
+            let d = std.num.max<f32>(ui.canvas.Pt.dist(a, b), 0.0001) * (if u > 0.995 { -1.0 } else { 1.0 })
+            way.push(pt(a.x + (b.y - a.y) / d * kinks[i].y * 0.8, a.y - (b.x - a.x) / d * kinks[i].y * 0.8))
+        }
+        channel(mut out, way, 1.0, 0.35, 0.0, 0.8 * power, 0.8 * power, ink, 5.0)
+    }
+    p.streaks(mut v, "${key}_arcs", out)
+}
+
+/// The outline of a box, for `crackle`.
+pub fn rim_of(r: ui.Rect, radius: f32 = 6.0) -> Vec<ui.canvas.Pt> { outline(r, radius) }
+/// The outline of an orb, for `crackle`.
+pub fn round_of(x: f32, y: f32, r: f32) -> Vec<ui.canvas.Pt> {
+    let out: Vec<ui.canvas.Pt> = []
+    for i in 0..65 {
+        let a = 6.2831855 * i.to_f32() / 64.0
+        out.push(pt(x + r * std.f32.cos(a), y + r * std.f32.sin(a)))
+    }
+    out
+}
+
+test "explain: a bolt keeps its ends and its course, and strikes in order" {
+    let b = Bolt { at: bloodshot.ms(100) }
+    let a = jagged(pt(10.0, 20.0), pt(400.0, 90.0), 6, 1, 5)
+    let c = jagged(pt(10.0, 20.0), pt(400.0, 90.0), 6, 1, 6)
+    assert a.len() == 65 && a[0].x == 10.0 && (a[64].x - 400.0).abs() < 0.001 && (a[64].y - 90.0).abs() < 0.001
+    assert a[32].y != c[32].y
+    assert b.light(bloodshot.ms(99)) == 0.0 && b.light(b.lands() + 1_000_000) > 0.9 && b.light(bloodshot.ms(1500)) == 0.0
+    assert b.hits(1) > b.hits(0) + 0.04 && b.hits(2) < b.hits(1) + 0.12
+}

@@ -1,0 +1,126 @@
+/// Rooms: a message crosses a small system, the camera follows it into the service that handles it,
+/// and then into the queue inside that service. Every diagram piece of the kit is used once here.
+namespace bloodshot.rooms
+
+priv const WEB: ui.Rect = ui.Rect.new(110.0, 215.0, 150.0, 110.0)
+priv const SHOP: ui.Rect = ui.Rect.new(390.0, 170.0, 380.0, 200.0)
+/// Inside the shop, in its own page points.
+priv const HANDLER: ui.Rect = ui.Rect.new(130.0, 215.0, 210.0, 90.0)
+priv const JOBS: ui.Rect = ui.Rect.new(520.0, 170.0, 300.0, 180.0)
+
+pub struct Film {
+    priv camera: explain.Camera
+    priv shop: explain.Room
+    priv jobs: explain.Room
+    priv in_shop: explain.Visit
+    priv in_jobs: explain.Visit
+    priv order: explain.Packet
+    priv job: explain.Packet
+    priv icons: explain.Icons
+    priv feet: Vec<explain.Foot>
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(film: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let page = explain.Pen {}
+        let style = v.style(ui.Style { bg: .Some(explain.BLACK) })
+        v.stack("root", ui.Box { style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            // The world: a browser, a wire, the shop.
+            let around = film.camera.open(mut stage, v, t, film.in_shop.outside(t))
+            around.card(mut stage, mut v, "web", explain.Card { rect: WEB, title: "" })
+            around.icon(mut stage, mut v, "globe", film.icons, "globe", 185.0, 255.0, 34.0, explain.PAPER)
+            let _ = around.text(mut stage, mut v, "web_t", "browser", 185.0, 298.0, 12.0, explain.PAPER, explain.Align.Center)
+            let wire = explain.wire(explain.body(WEB), explain.body(SHOP))
+            around.line(mut v, "wire", wire, explain.LineLook { arrow: true, drawn: explain.glide(t, bloodshot.ms(500), 500) })
+            around.packet(mut stage, mut v, "order", t, wire, film.order)
+
+            explain.close(mut stage, v)
+            let skin = film.camera.open(mut stage, v, t, film.in_shop.layer(t))
+            skin.box(mut stage, mut v, "shop", SHOP, explain.BoxLook { fill: explain.DOMAIN_FILL, radius: 9.0 })
+            let _ = skin.text(mut stage, mut v, "shop_t", "shop service", 406.0, 188.0, 15.0, explain.PAPER)
+
+            explain.close(mut stage, v)
+
+            // The shop's room, and in it a dashed room of its own.
+            let walls = film.shop.open(film.camera, mut stage, v, t, film.in_shop.room(t) * film.in_jobs.layer(t))
+            walls.walls(mut stage, mut v, "shop_room", explain.DOMAIN_ROOM, 1)
+            walls.box(mut stage, mut v, "jobs", JOBS, explain.BoxLook { dashed: true, radius: 10.0, drawn: explain.glide(t, film.in_shop.arrived() + bloodshot.ms(200), 700) })
+            let _ = walls.faded(explain.show(t, film.in_shop.arrived())).text(mut stage, mut v, "jobs_t", "queue", 536.0, 190.0, 12.0, explain.QUIET)
+            explain.close(mut stage, v)
+            let inside = film.shop.open(film.camera, mut stage, v, t, film.in_shop.room(t) * film.in_jobs.outside(t) * explain.show(t, film.in_shop.arrived()))
+            inside.card(mut stage, mut v, "handler", explain.Card { rect: HANDLER, title: "OrderHandler", note: "checks, then queues" })
+            let hop = [explain.body(HANDLER).right(), explain.pt(430.0, 260.0), explain.pt(430.0, 290.0), explain.body(JOBS).left(30.0)]
+            inside.line(mut v, "hop", hop, explain.LineLook { arrow: true, bend: 8.0, drawn: explain.glide(t, film.in_shop.arrived(), 500) })
+            inside.packet(mut stage, mut v, "job", t, hop, film.job)
+            explain.close(mut stage, v)
+
+            let deep = film.jobs.open(film.camera, mut stage, v, t, film.in_jobs.room(t))
+            deep.walls(mut stage, mut v, "jobs_room", explain.INFRA_ROOM)
+            let names = ["database", "cloud", "terminal", "test-tube"]
+            let words = ["save it", "charge it", "log it", "test it"]
+            for i in 0..4 {
+                let at = film.in_jobs.arrived() + bloodshot.ms(150 * i)
+                let x = 185.0 + 197.0 * i.to_f32()
+                let q = deep.faded(explain.show(t, at)).moved(0.0, 8.0 * (1.0 - explain.show(t, at, 450)))
+                q.box(mut stage, mut v, "job$i", ui.Rect.new(x - 32.0, 215.0, 64.0, 64.0), explain.BoxLook { fill: explain.PANEL, radius: 9.0 })
+                q.icon(mut stage, mut v, "icon$i", film.icons, names[i], x, 247.0, 36.0, explain.ORANGE)
+                let _ = q.text(mut stage, mut v, "word$i", words[i], x, 300.0, 12.0, explain.PAPER, explain.Align.Center)
+            }
+            explain.close(mut stage, v)
+
+            page.header(mut stage, mut v, "kit example", "rooms")
+            page.tag(mut stage, mut v, "tag", if t < film.in_shop.enter || t >= film.in_shop.leave { "outside" } else if t < film.in_jobs.enter || t >= film.in_jobs.leave { "the shop" } else { "the queue" })
+            page.footer(mut stage, mut v, t, film.feet)
+        }
+    }
+}
+
+priv fn build_scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let order = explain.Packet { at: bloodshot.ms(1200) }
+    let shop = explain.Room { x: 580.0, y: 270.0 }
+    let jobs = shop.inner(670.0, 260.0)
+    let camera = explain.Camera {}
+    let in_shop = camera.dive(shop, order.lands() + bloodshot.ms(600))
+    let job = explain.Packet { at: in_shop.arrived() + bloodshot.ms(900), bend: 8.0 }
+    let in_jobs = camera.dive(jobs, job.lands() + bloodshot.ms(500))
+    // Out again, one room at a time.
+    in_jobs = camera.surface(in_jobs, in_jobs.arrived() + bloodshot.ms(2600), shop.cam())
+    in_shop = camera.surface(in_shop, in_jobs.back() + bloodshot.ms(600))
+    let end = in_shop.back() + bloodshot.ms(1500)
+
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("outside")
+    seq.seek(in_shop.arrived())
+    let _ = seq.beat("the shop")
+    seq.seek(in_jobs.arrived())
+    let _ = seq.beat("the queue")
+    seq.seek(in_shop.back())
+    let _ = seq.beat("back outside")
+    seq.seek(end)
+    let feet: Vec<explain.Foot> = [
+        explain.Foot { at: 0, text: "an order arrives" }
+        explain.Foot { at: in_shop.enter, text: "the shop checks it and queues the work" }
+        explain.Foot { at: in_jobs.enter, text: "each job runs on its own" }
+        explain.Foot { at: in_shop.leave, text: "the browser never waits for them" }
+    ]
+    bloodshot.Scene<Film> {
+        title: "Rooms", duration_ns: end, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Film { camera, shop, jobs, in_shop, in_jobs, order, job, icons: explain.Icons.load(["globe", "database", "cloud", "terminal", "test-tube"])?, feet }
+        whips: [in_shop.passing(), in_jobs.passing(), in_jobs.passing_back(), in_shop.passing_back()], auto_glide: true, audio: [], fonts: explain.fonts()?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(build_scene()?, opts)
+        } catch {
+            e => { std.sys.Stdio.eprintln("rooms: ${e.detail}"); 1u8 }
+        }
+    }
+}

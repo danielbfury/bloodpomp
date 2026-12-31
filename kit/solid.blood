@@ -1,0 +1,528 @@
+/// Solid things: objects with real shape, built from the engine's meshes, turned in space, lit and drawn
+/// as triangles in the page. They keep their place among cards, wires and rooms, and packets light them.
+/// Build a `Model` once, when the scene is built; draw it every frame with `Pen.solid`.
+/// A model is made the usual way for 3D: x right, y up, z toward the viewer, about its middle, in units
+/// of your choice. `Solid.size` says how many page points one unit is.
+namespace explain
+
+/// What a part is made of.
+@derive(Copy)
+pub struct Skin {
+    pub ink: ui.Color = QUIET
+    /// 0 is chalk, 1 is polished.
+    pub gloss: f32 = 0.35
+    /// 0 to 1: it gives light of its own. For lamps, screens and hot things.
+    pub glow: f32 = 0.0
+    /// True: `Solid.ink` recolors it. Leave it off for a part that keeps its color, such as a dark slot.
+    pub tint: bool = false
+    /// Set it for something that lies on a flat side of the part added before it, such as a slot, a lamp or
+    /// a screen: the way that side looks, in the model's axes. It is then drawn over that side, and not
+    /// at all while the side is turned away. Without it, triangles far apart in size may sort wrongly.
+    pub on: Option<bloodshot.V3> = .None
+    /// Set it for something that stands out from the part before it (the last with neither `on` nor `out`): a
+    /// handle, a foot, an antenna. It is the way it stands out. It is then drawn wholly over that part, or
+    /// wholly behind it once it is on the far side, so the two may touch or run into each other. The part it
+    /// stands on should bulge outward everywhere, as a box or a can does.
+    pub out: Option<bloodshot.V3> = .None
+    /// Set it for a part that moves: `Solid.swing` turns it, in radians, about the line through the first point
+    /// along the second, in the model's axes. A lid, a door, a flag, a lever.
+    pub hinge: Option<(bloodshot.V3, bloodshot.V3)> = .None
+}
+
+/// `v`, in the page's axes, swung by `a` with the part it is on. `way`: it is a direction, not a place.
+priv fn Skin.swung(k: Skin, v: bloodshot.V3, a: f32, way: bool) -> bloodshot.V3 {
+    if a == 0.0 { return v }
+    if k.hinge is .Some(h) {
+        let pin = if way { bloodshot.v3(0.0, 0.0, 0.0) } else { bloodshot.v3(h.0.x, -h.0.y, -h.0.z) }
+        let axis = bloodshot.v3(h.1.x, -h.1.y, -h.1.z).unit()
+        let r = v.sub(pin)
+        return pin.add(r.mul(std.f32.cos(a))).add(axis.cross(r).mul(std.f32.sin(a))).add(axis.mul(axis.dot(r) * (1.0 - std.f32.cos(a))))
+    }
+    v
+}
+
+/// An edge where two sides meet at an angle, with its corners as each side has them.
+@derive(Copy)
+priv struct Crease { f: u32, g: u32, a: u32, b: u32, c: u32, d: u32 }
+
+@derive(Copy)
+priv struct Face { a: u32, b: u32, c: u32, part: u32 }
+
+pub struct Model {
+    priv at: Vec<bloodshot.V3> = []
+    priv out: Vec<bloodshot.V3> = []
+    priv faces: Vec<Face> = []
+    /// For each edge of each face, the face on its other side.
+    priv beside: Vec<u32> = []
+    priv creases: Vec<Crease> = []
+    priv skins: Vec<Skin> = []
+    /// The part each part lies on: itself, unless its skin has `on`.
+    priv hosts: Vec<u32> = []
+    /// The part each part stands out from, and the place where it meets it.
+    priv stands: Vec<u32> = []
+    priv feet: Vec<bloodshot.V3> = []
+    /// The middle of each part, for `Solid.apart`.
+    priv mids: Vec<bloodshot.V3> = []
+}
+
+priv const NOBODY: u32 = 4294967295u32
+
+/// An empty model. Add its parts with `Model.add`.
+pub fn Model.new() -> Model { Model {} }
+
+/// Adds a part. Any `bloodshot.Mesh3D` will do; `place` turns and moves it within the model. Keep a whole
+/// model near a thousand triangles: a frame holds 4,096.
+pub fn Model.add(mut m: Model, mesh: bloodshot.Mesh3D, skin: Skin = Skin {}, place: bloodshot.Transform3D = bloodshot.Transform3D {}) {
+    let first = m.at.len().to_u32()
+    let part = m.skins.len().to_u32()
+    let mid = bloodshot.v3(0.0, 0.0, 0.0)
+    // Corners with the same place are one corner to an edge, whatever their normals.
+    let seen = Map.new<u64, u32>()
+    let same: Vec<u32> = []
+    for i in 0..mesh.positions.len() {
+        let p = place.point(mesh.positions[i])
+        // The page's y points down and its z away.
+        m.at.push(bloodshot.v3(p.x, -p.y, -p.z))
+        let n = place.vector(mesh.normals[i]).unit()
+        m.out.push(bloodshot.v3(n.x, -n.y, -n.z))
+        mid = mid.add(m.at[m.at.len() - 1])
+        let id = cell_of(m.at[m.at.len() - 1])
+        let known = seen.get(id) ?? NOBODY
+        if known == NOBODY {
+            seen.insert(id, i.to_u32())
+            known = i.to_u32()
+        }
+        same.push(known)
+    }
+    let edges = Map.new<u64, u32>()
+    for t in 0..mesh.indices.len() / 3 {
+        let c: [u32; 3] = [mesh.indices[t * 3], mesh.indices[t * 3 + 1], mesh.indices[t * 3 + 2]]
+        let face = m.faces.len().to_u32()
+        m.faces.push(Face { a: first + c[0], b: first + c[1], c: first + c[2], part })
+        for e in 0..3 {
+            let (a, b) = (same[c[e].to_u64()].to_u64(), same[c[(e + 1) % 3].to_u64()].to_u64())
+            let slot = (m.faces.len() - 1) * 3 + e
+            m.beside.push(NOBODY)
+            // The neighbor runs along the shared edge the other way.
+            let other = edges.get(b * 4294967296 + a) ?? NOBODY
+            if other != NOBODY {
+                m.beside[slot] = other / 3u32
+                m.beside[other.to_u64()] = face
+                let g = m.faces[(other / 3u32).to_u64()]
+                let gs: [u32; 3] = [g.a, g.b, g.c]
+                let at = other.to_u64() % 3
+                let k = Crease { f: face, g: other / 3u32, a: first + c[e], b: first + c[(e + 1) % 3], c: gs[(at + 1) % 3], d: gs[at] }
+                if m.out[k.a.to_u64()].dot(m.out[k.c.to_u64()]) < 0.93 || m.out[k.b.to_u64()].dot(m.out[k.d.to_u64()]) < 0.93 { m.creases.push(k) }
+            } else {
+                edges.insert(a * 4294967296 + b, slot.to_u32())
+            }
+        }
+    }
+    m.hosts.push(if skin.on is .Some(_) && part > 0u32 { m.hosts[part.to_u64() - 1] } else { part })
+    let stand = part
+    let foot = bloodshot.v3(0.0, 0.0, 0.0)
+    if skin.out is .Some(w) {
+        for i in 0..part.to_u64() { if m.skins[i].on is .None && m.skins[i].out is .None { stand = i.to_u32() } }
+        let way = bloodshot.v3(w.x, -w.y, -w.z)
+        let low: f32 = 1.0e9
+        for i in first.to_u64()..m.at.len() {
+            let d = m.at[i].dot(way)
+            if d < low {
+                low = d
+                foot = m.at[i]
+            }
+        }
+    }
+    m.stands.push(stand)
+    m.feet.push(foot)
+    m.skins.push(skin)
+    m.mids.push(mid.mul(1.0 / std.num.max<f32>(mesh.positions.len().to_f32(), 1.0)))
+}
+
+/// A bent round bar through `points`, for a handle, a cable or a frame. Its ends are open: let them reach a
+/// little way into another part.
+pub fn pipe(points: [bloodshot.V3], radius: f32, sides: u64 = 10) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    if points.len < 2 { return m }
+    // A smooth way through the points.
+    let way: Vec<bloodshot.V3> = []
+    for i in 0..points.len - 1 {
+        let (a, b) = (points[i], points[i + 1])
+        let before = if i > 0 { points[i - 1] } else { a.add(a.sub(b)) }
+        let after = if i + 2 < points.len { points[i + 2] } else { b.add(b.sub(a)) }
+        for k in 0..4 {
+            let u = k.to_f32() / 4.0
+            let (u2, u3) = (u * u, u * u * u)
+            way.push(before.mul(-0.5 * u3 + u2 - 0.5 * u).add(a.mul(1.5 * u3 - 2.5 * u2 + 1.0)).add(b.mul(-1.5 * u3 + 2.0 * u2 + 0.5 * u)).add(after.mul(0.5 * u3 - 0.5 * u2)))
+        }
+    }
+    way.push(points[points.len - 1])
+    let side = bloodshot.v3(0.0, 0.0, 0.0)
+    for i in 0..way.len() {
+        let ahead = way[std.num.min<u64>(i + 1, way.len() - 1)].sub(way[if i > 0 { i - 1 } else { 0u64 }]).unit()
+        // The ring turns no more than the way does.
+        let start = if i > 0 { side } else if ahead.y.abs() < 0.9 { bloodshot.v3(0.0, 1.0, 0.0) } else { bloodshot.v3(1.0, 0.0, 0.0) }
+        side = start.sub(ahead.mul(start.dot(ahead))).unit()
+        let up = ahead.cross(side)
+        for j in 0..sides + 1 {
+            let a = (j % sides).to_f32() * 6.2831855 / sides.to_f32()
+            let n = side.mul(std.f32.cos(a)).add(up.mul(std.f32.sin(a)))
+            m.vertex(way[i].add(n.mul(radius)), n, i.to_f32(), j.to_f32())
+            if i + 1 < way.len() && j < sides {
+                let c = i * (sides + 1) + j
+                m.triangle(c, c + 1, c + sides + 1)
+                m.triangle(c + 1, c + sides + 2, c + sides + 1)
+            }
+        }
+    }
+    m
+}
+
+/// One number for one place, to a ten-thousandth of a unit.
+priv fn cell_of(p: bloodshot.V3) -> u64 {
+    grain(p.x) * 4398046511104 + grain(p.y) * 2097152 + grain(p.z)
+}
+priv fn grain(v: f32) -> u64 { ((v + 100.0) * 10000.0 + 0.5).to_u64() & 2097151 }
+
+/// Which part each corner is in: parts are laid down in order.
+priv fn Model.owners(m: Model) -> Vec<u32> {
+    let owner: Vec<u32> = Vec.with_capacity(m.at.len())
+    for _i in 0..m.at.len() { owner.push(0u32) }
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        owner[f.a.to_u64()] = f.part
+        owner[f.b.to_u64()] = f.part
+        owner[f.c.to_u64()] = f.part
+    }
+    owner
+}
+
+/// Corner `i` of part `part` where it stands now, about the solid's middle.
+priv fn Model.corner(m: Model, s: Solid, i: u64, part: u64) -> bloodshot.V3 {
+    s.turn.of(m.skins[part].swung(m.at[i], s.swing, false).add(m.mids[m.hosts[part].to_u64()].mul(s.apart))).mul(s.size)
+}
+
+/// The corners as they fall on the page.
+pub fn Model.flat(m: Model, s: Solid) -> Vec<ui.canvas.Pt> {
+    let owner = m.owners()
+    let out: Vec<ui.canvas.Pt> = Vec.with_capacity(m.at.len())
+    for i in 0..m.at.len() {
+        let q = m.corner(s, i, owner[i].to_u64())
+        let k = lens((q.z + s.z) * s.lens)
+        out.push(pt(s.x + q.x * k, s.y + q.y * k))
+    }
+    out
+}
+
+pub fn Model.triangles(m: Model) -> u64 { m.faces.len() }
+
+/// Where a model stands and what state it is in.
+@derive(Copy)
+pub struct Solid {
+    pub x: f32
+    pub y: f32
+    /// Page points to one unit of the model.
+    pub size: f32 = 60.0
+    /// How it is turned. A little `pitch` shows its top: 0.35 to 0.6. Animate `yaw` for a slow spin.
+    pub turn: Turn = Turn { yaw: -0.5, pitch: 0.42 }
+    /// Points toward the viewer (below 0) or away.
+    pub z: f32 = 0.0
+    /// A color for the parts whose skin has `tint`.
+    pub ink: Option<ui.Color> = .None
+    /// Strength of the main light, which comes from above the viewer's left shoulder.
+    pub light: f32 = 1.0
+    /// 0 to 1: it brightens. Drive it with `hit`.
+    pub pulse: f32 = 0.0
+    /// 0 to 1: it reddens.
+    pub hurt: f32 = 0.0
+    /// Turns the parts that have a hinge, in radians.
+    pub swing: f32 = 0.0
+    /// Above 0 its parts move out from the middle: 1 is as far again as they are. For an exploded view.
+    pub apart: f32 = 0.0
+    /// How strongly parallel lines run together: 1 is the page's own lens, 0 none, as in a drawing.
+    pub lens: f32 = 1.0
+}
+
+/// Draws a model. Draw it after the wires that end on it, so it covers their ends. To fade one, open a
+/// layer with `Camera.open(.., alpha)`: a faded pen shows its far side through the near one.
+pub fn Pen.solid(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, m: Model, s: Solid) {
+    if p.blank() || m.faces.len() == 0 { return }
+    let lamps = p.lamps_near(stage, s.x, s.y, s.size * 1.5)
+    let pts: Vec<ui.canvas.Pt> = Vec.with_capacity(m.at.len())
+    let inks: Vec<ui.Color> = Vec.with_capacity(m.at.len())
+    let deep: Vec<f32> = Vec.with_capacity(m.at.len())
+    let owner = m.owners()
+    for i in 0..m.at.len() {
+        let part = owner[i].to_u64()
+        let q = m.corner(s, i, part)
+        let n = s.turn.of(m.skins[part].swung(m.out[i], s.swing, true))
+        let k = lens((q.z + s.z) * s.lens)
+        let at = pt(s.x + q.x * k, s.y + q.y * k)
+        pts.push(at)
+        deep.push(q.z)
+        inks.push(shade(m.skins[part], s, n, p.lit_here(lamps, at, n)))
+    }
+    // Which parts lie on a side that is turned away.
+    let gone: Vec<bool> = []
+    for i in 0..m.skins.len() {
+        let side = if m.skins[i].on is .Some(w) { s.turn.of(m.skins[i].swung(bloodshot.v3(w.x, -w.y, -w.z), s.swing, true)) } else { bloodshot.v3(0.0, 0.0, -1.0) }
+        let mid = s.turn.of(m.skins[i].swung(m.mids[i], s.swing, false)).mul(s.size)
+        gone.push(side.dot(bloodshot.v3(mid.x * s.lens, mid.y * s.lens, FOCAL + mid.z + s.z)) >= 0.0)
+    }
+    let keys: Vec<u64> = Vec.with_capacity(m.faces.len())
+    let shown: Vec<bool> = Vec.with_capacity(m.faces.len())
+    // How near each part's sides come: what lies on one is drawn right after it.
+    let front: Vec<u64> = []
+    let back: Vec<u64> = []
+    for _i in 0..m.skins.len() { front.push(0); back.push(std.u64.MAX) }
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        let part = f.part.to_u64()
+        let (a, b, c) = (pts[f.a.to_u64()], pts[f.b.to_u64()], pts[f.c.to_u64()])
+        let seen = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y) < -0.0001 && !gone[part]
+        shown.push(seen)
+        // Far to near, with room for what lies on a face.
+        let key = ((100000.0 - deep[f.a.to_u64()] - deep[f.b.to_u64()] - deep[f.c.to_u64()]) * 64.0).to_u64() * 4096
+        keys.push(key)
+        if seen {
+            front[part] = std.num.max<u64>(front[part], key)
+            back[part] = std.num.min<u64>(back[part], key)
+        }
+    }
+    // A part that stands out goes right after all of its host, or right before it: which one depends on the
+    // side of the joint the viewer is on. Within it, far to near as ever.
+    let place: Vec<u64> = []
+    for i in 0..m.skins.len() {
+        let h = m.stands[i].to_u64()
+        if h == i || front[h] == 0 { place.push(0); continue }
+        let way = if m.skins[i].out is .Some(w) { s.turn.of(bloodshot.v3(w.x, -w.y, -w.z)) } else { bloodshot.v3(0.0, 0.0, -1.0) }
+        let foot = s.turn.of(m.feet[i]).mul(s.size)
+        let toward = way.dot(bloodshot.v3(foot.x * s.lens, foot.y * s.lens, FOCAL + foot.z + s.z)) < 0.0
+        place.push(if toward { front[h] + 2048 + i } else { back[h] - 2048 + i })
+    }
+    let order: Vec<(u64, u64, u64)> = []
+    for i in 0..m.faces.len() {
+        let part = m.faces[i].part.to_u64()
+        let host = m.hosts[part].to_u64()
+        if m.skins[part].on is .Some(_) { keys[i] = front[host] + 1 + part }
+        if shown[i] { order.push(if place[host] > 0 { (place[host], keys[i], i) } else { (keys[i], 0, i) }) }
+    }
+    for i in 0..m.creases.len() {
+        let k = m.creases[i]
+        if !shown[k.f.to_u64()] || !shown[k.g.to_u64()] { continue }
+        let key = std.num.max<u64>(keys[k.f.to_u64()], keys[k.g.to_u64()])
+        let host = m.hosts[m.faces[k.f.to_u64()].part.to_u64()].to_u64()
+        order.push(if place[host] > 0 { (place[host], key, m.faces.len() + i) } else { (key, 0, m.faces.len() + i) })
+    }
+    order.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.cmp(b.2) } }
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(order.len())
+    for i in 0..order.len() {
+        let id = order[i].2
+        if id >= m.faces.len() {
+            // Two sides that meet at an angle are cut exactly, which leaves steps: a thin band in between
+            // their colors smooths them.
+            let k = m.creases[id - m.faces.len()]
+            let (a, b) = (p.point(pts[k.a.to_u64()].x, pts[k.a.to_u64()].y), p.point(pts[k.b.to_u64()].x, pts[k.b.to_u64()].y))
+            let long = std.num.max<f32>(ui.canvas.Pt.dist(a, b), 0.001)
+            let (nx, ny) = ((a.y - b.y) / long * 0.3, (b.x - a.x) / long * 0.3)
+            let (ia, ib) = (bloodshot.mix_color(inks[k.a.to_u64()], inks[k.c.to_u64()], 0.5), bloodshot.mix_color(inks[k.b.to_u64()], inks[k.d.to_u64()], 0.5))
+            tris.push(ui.engine.tri_inst(a.x + nx, a.y + ny, b.x + nx, b.y + ny, b.x - nx, b.y - ny, ia, ib, ib, p.alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA))
+            tris.push(ui.engine.tri_inst(a.x + nx, a.y + ny, b.x - nx, b.y - ny, a.x - nx, a.y - ny, ia, ib, ia, p.alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
+            continue
+        }
+        let f = m.faces[id]
+        let (a, b, c) = (f.a.to_u64(), f.b.to_u64(), f.c.to_u64())
+        // An edge between two faces in view is cut exactly; one on the outline is smoothed.
+        let flags = 0u32
+        let marks: [u32; 3] = [ui.engine.TRI_SHARP_AB, ui.engine.TRI_SHARP_BC, ui.engine.TRI_SHARP_CA]
+        for e in 0..3 {
+            let o = m.beside[id * 3 + e]
+            if o != NOBODY && shown[o.to_u64()] { flags = flags | marks[e] }
+        }
+        let (qa, qb, qc) = (p.point(pts[a].x, pts[a].y), p.point(pts[b].x, pts[b].y), p.point(pts[c].x, pts[c].y))
+        tris.push(ui.engine.tri_inst(qa.x, qa.y, qb.x, qb.y, qc.x, qc.y, inks[a], inks[b], inks[c], p.alpha, ui.engine.NO_CLIP, flags))
+    }
+    faces(mut stage, mut v, key, tris)
+}
+
+/// The light packets and bolts throw on a surface that faces `n`, at local point `at`.
+priv fn Pen.lit_here(p: Pen, lamps: Vec<Lamp>, at: ui.canvas.Pt, n: bloodshot.V3) -> ui.Color {
+    let sum = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    let c = p.point(at.x, at.y)
+    for i in 0..lamps.len() {
+        let l = lamps[i]
+        let d = ui.canvas.Pt.dist(c, l.at)
+        // The light runs a little in front of the page.
+        let way = bloodshot.v3((l.at.x - c.x) / p.scale, (l.at.y - c.y) / p.scale, -24.0).unit()
+        let k = l.power * l.falloff(d) * std.num.max<f32>(0.25 + 0.75 * n.dot(way), 0.0)
+        if k > 0.002 { sum = lit_more(sum, l.ink, k) }
+    }
+    sum
+}
+
+priv fn shade(k: Skin, s: Solid, n: bloodshot.V3, near: ui.Color) -> ui.Color {
+    let base = if k.tint { s.ink ?? k.ink } else { k.ink }
+    base = bloodshot.mix_color(base, RED, 0.75 * ui.clamp01(s.hurt))
+    // Toward the lights: the main one, and a weak cool one from the lower right.
+    let key = bloodshot.v3(-0.48, -0.70, -0.53)
+    let fill = bloodshot.v3(0.80, 0.35, -0.48)
+    let main = std.num.max<f32>(n.dot(key), 0.0) * s.light
+    let side = std.num.max<f32>(n.dot(fill), 0.0) * 0.16 * s.light
+    let face = std.num.max<f32>(-n.z, 0.0)
+    let lum = 0.07 + 0.05 * (1.0 - n.y) + 0.95 * main + side + 0.45 * s.pulse + 1.6 * k.glow
+    // What shines is seen where the light bounces straight at the viewer, and along the outline.
+    let half = key.add(bloodshot.v3(0.0, 0.0, -1.0)).unit()
+    let shine = k.gloss * std.f32.pow(std.num.max<f32>(n.dot(half), 0.0), 8.0 + 60.0 * k.gloss * k.gloss) * 0.8 * s.light
+    let edge = 1.0 - face
+    let rim = (0.05 + 0.22 * k.gloss + 0.3 * s.pulse) * edge * edge * edge
+    let c = lit_more(ui.Color { r: base.r * lum, g: base.g * lum, b: base.b * lum, a: 1.0 }, bloodshot.mix_color(WHITE, base, 0.35), shine + rim)
+    // A packet's light takes the surface's color and leaves some of its own.
+    let hue = bloodshot.mix_color(base, WHITE, 0.3)
+    c = ui.Color { r: c.r + near.r * hue.r * 1.3, g: c.g + near.g * hue.g * 1.3, b: c.b + near.b * hue.b * 1.3, a: 1.0 }
+    ui.Color { r: ui.clamp01(c.r), g: ui.clamp01(c.g), b: ui.clamp01(c.b), a: 1.0 }
+}
+
+priv const DARK: ui.Color = ui.Color.srgb(26u8, 29u8, 34u8, 1.0)
+priv const STEEL: ui.Color = ui.Color.srgb(150u8, 158u8, 168u8, 1.0)
+
+/// A block with rounded edges, about its middle.
+pub fn Model.block(w: f32 = 1.4, h: f32 = 1.4, d: f32 = 1.4, round: f32 = 0.12, skin: Skin = Skin { tint: true }) -> Model {
+    let m = Model {}
+    m.add(bloodshot.Mesh3D.slab_segs(bloodshot.v3(w, h, d), round, 2), skin)
+    m
+}
+
+/// A ball of radius 1.
+pub fn Model.ball(skin: Skin = Skin { gloss: 0.6, tint: true }) -> Model {
+    let m = Model {}
+    m.add(bloodshot.Mesh3D.icosphere(1.0, 3u32), skin)
+    m
+}
+
+/// A ring of radius 1, standing up.
+pub fn Model.ring(thick: f32 = 0.28, skin: Skin = Skin { gloss: 0.7, tint: true }) -> Model {
+    let m = Model {}
+    m.add(bloodshot.mesh_torus(1.0 - thick * 0.5, thick * 0.5, 32, 10), skin, bloodshot.Transform3D {}.pitch(1.5707964))
+    m
+}
+
+/// A coin of radius 1 that faces the viewer, with a raised rim: money, a token, a credit.
+pub fn Model.coin(skin: Skin = Skin { ink: YELLOW, gloss: 0.75, tint: true }) -> Model {
+    let m = Model {}
+    let up = bloodshot.Transform3D {}.pitch(1.5707964)
+    m.add(bloodshot.Mesh3D.lathe_profile([
+        bloodshot.profile3d(0.0, -0.07), bloodshot.profile3d(0.80, -0.07), bloodshot.profile3d(0.84, -0.11), bloodshot.profile3d(0.95, -0.11), bloodshot.profile3d(1.0, -0.06), bloodshot.profile3d(1.0, 0.06), bloodshot.profile3d(0.95, 0.11), bloodshot.profile3d(0.84, 0.11), bloodshot.profile3d(0.80, 0.07), bloodshot.profile3d(0.0, 0.07)
+    ], bloodshot.LatheOptions { segments: 40u32 }), skin, up)
+    m
+}
+
+/// A gear with `teeth` teeth that faces the viewer: work, a job, settings. Turn it with `Turn.roll`.
+pub fn Model.gear(teeth: u64 = 10, skin: Skin = Skin { ink: STEEL, gloss: 0.55, tint: true }) -> Model {
+    let rim: Vec<bloodshot.Point2> = []
+    let hole: Vec<bloodshot.Point2> = []
+    let step = 6.2831855 / teeth.to_f32()
+    for i in 0..teeth {
+        let a = step * i.to_f32()
+        let marks: [(f32, f32); 4] = [(-0.30, 0.78), (-0.19, 1.0), (0.19, 1.0), (0.30, 0.78)]
+        for j in 0..4 { rim.push(bloodshot.pt2(std.f32.cos(a + marks[j].0 * step) * marks[j].1, std.f32.sin(a + marks[j].0 * step) * marks[j].1)) }
+    }
+    for i in 0..20 {
+        let a = -6.2831855 * i.to_f32() / 20.0
+        hole.push(bloodshot.pt2(0.32 * std.f32.cos(a), 0.32 * std.f32.sin(a)))
+    }
+    let m = Model {}
+    m.add(bloodshot.Mesh3D.extrude_polygon(rim, [hole], bloodshot.ExtrudeOptions { depth: 0.36, bevel: 0.04 }), skin)
+    m
+}
+
+/// Three stacked drums: a database, a store. 1.6 wide, about 2 high.
+pub fn Model.database(skin: Skin = Skin { gloss: 0.45, tint: true }) -> Model {
+    let m = Model {}
+    for i in 0..3 {
+        let y = -0.98 + 0.68 * i.to_f32()
+        m.add(bloodshot.Mesh3D.lathe_profile([
+            bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(0.72, 0.0), bloodshot.profile3d(0.80, 0.07), bloodshot.profile3d(0.80, 0.53), bloodshot.profile3d(0.72, 0.60), bloodshot.profile3d(0.0, 0.60)
+        ], bloodshot.LatheOptions { segments: 32u32 }), skin, bloodshot.Transform3D.at(bloodshot.v3(0.0, y, 0.0)))
+        m.add(bloodshot.Mesh3D.icosphere(0.045, 0u32), Skin { ink: GREEN, glow: 0.45, on: .Some(bloodshot.v3(0.38, 0.0, 0.92)) }, bloodshot.Transform3D.at(bloodshot.v3(0.30, y + 0.30, 0.735)))
+    }
+    m
+}
+
+/// A rack of `units` machines: a server, a service, a host. 1.7 wide.
+pub fn Model.server(units: u64 = 3, skin: Skin = Skin { gloss: 0.4, tint: true }) -> Model {
+    let m = Model {}
+    let high: f32 = 0.52
+    let all = high * units.to_f32() + 0.08 * (units.to_f32() - 1.0)
+    for i in 0..units {
+        let y = all * 0.5 - high * 0.5 - i.to_f32() * (high + 0.08)
+        m.add(bloodshot.Mesh3D.slab_segs(bloodshot.v3(1.7, high, 1.3), 0.05, 1), skin, bloodshot.Transform3D.at(bloodshot.v3(0.0, y + 0.0, 0.0)))
+        for j in 0..3 { m.add(bloodshot.Mesh3D.slab_segs(bloodshot.v3(0.72, 0.05, 0.03), 0.01, 0), Skin { ink: DARK, gloss: 0.1, on: .Some(bloodshot.v3(0.0, 0.0, 1.0)) }, bloodshot.Transform3D.at(bloodshot.v3(-0.34, y + -0.12 + 0.12 * j.to_f32(), 0.655))) }
+        for j in 0..2 {
+            m.add(bloodshot.Mesh3D.icosphere(0.042, 0u32), Skin { ink: if (i + j) % 3 == 1 { AMBER } else { GREEN }, glow: 0.45, on: .Some(bloodshot.v3(0.0, 0.0, 1.0)) }, bloodshot.Transform3D.at(bloodshot.v3(0.52 + 0.14 * j.to_f32(), y + 0.0, 0.66)))
+        }
+    }
+    m
+}
+
+/// An open laptop: a user, a client, a developer. 2 wide.
+pub fn Model.laptop(screen: ui.Color = BLUE, skin: Skin = Skin { ink: STEEL, gloss: 0.5 }) -> Model {
+    let m = Model {}
+    m.add(bloodshot.Mesh3D.slab_segs(bloodshot.v3(2.0, 0.09, 1.35), 0.04, 1), skin, bloodshot.Transform3D.at(bloodshot.v3(0.0, -0.62, 0.3)))
+    m.add(bloodshot.Mesh3D.slab_segs(bloodshot.v3(1.72, 0.02, 0.62), 0.0, 0), Skin { ink: DARK, gloss: 0.15, on: .Some(bloodshot.v3(0.0, 1.0, 0.0)) }, bloodshot.Transform3D.at(bloodshot.v3(0.0, -0.572, 0.12)))
+    m.add(bloodshot.Mesh3D.slab_segs(bloodshot.v3(0.52, 0.015, 0.30), 0.0, 0), Skin { ink: bloodshot.mix_color(STEEL, DARK, 0.4), gloss: 0.3, on: .Some(bloodshot.v3(0.0, 1.0, 0.0)) }, bloodshot.Transform3D.at(bloodshot.v3(0.0, -0.572, 0.70)))
+    let lid = bloodshot.Transform3D.at(bloodshot.v3(0.0, 0.05, -0.52)).pitch(-0.24)
+    m.add(bloodshot.Mesh3D.slab_segs(bloodshot.v3(2.0, 1.32, 0.07), 0.035, 1), skin, lid)
+    m.add(bloodshot.Mesh3D.slab_segs(bloodshot.v3(1.84, 1.14, 0.01), 0.0, 0), Skin { ink: bloodshot.mix_color(screen, DARK, 0.45), gloss: 0.2, glow: 0.3, on: .Some(bloodshot.v3(0.0, 0.24, 0.97)) }, bloodshot.Transform3D.compose(lid, bloodshot.Transform3D.at(bloodshot.v3(0.0, 0.02, 0.042))))
+    m
+}
+
+/// A cloud: someone else's machines. Balls melted together with the engine's distance fields, 2.4 wide.
+pub fn Model.cloud(skin: Skin = Skin { ink: PAPER, gloss: 0.12, tint: true }) -> Model fails { bloodshot.Error } {
+    let balls: [(f32, f32, f32, f32); 5] = [(-0.72, -0.12, 0.0, 0.42), (-0.22, 0.20, 0.0, 0.56), (0.42, 0.10, 0.05, 0.50), (0.86, -0.14, 0.0, 0.36), (0.1, -0.14, 0.2, 0.42)]
+    let ops: Vec<bloodshot.SdfOp3D> = []
+    for i in 0..5 {
+        ops.push(bloodshot.SdfOp3D.Sphere { center: bloodshot.v3(balls[i].0, balls[i].1, balls[i].2), radius: balls[i].3 })
+        if i > 0 { ops.push(bloodshot.SdfOp3D.SmoothUnion { k: 0.10 }) }
+    }
+    ops.push(bloodshot.SdfOp3D.Plane { point: bloodshot.v3(0.0, -0.38, 0.0), normal: bloodshot.v3(0.0, -1.0, 0.0) })
+    ops.push(bloodshot.SdfOp3D.SmoothIntersect { k: 0.10 })
+    let m = Model {}
+    m.add(bloodshot.sdf_mesh(ops, bloodshot.SdfGrid3D { min: bloodshot.v3(-1.35, -0.7, -0.8), max: bloodshot.v3(1.4, 0.95, 0.85), nx: 13u32, ny: 8u32, nz: 8u32 })?, skin)
+    m
+}
+
+test "explain: a model's edges find their neighbors, and closed parts have no loose ones" {
+    let m = Model.block()
+    let loose: u64 = 0
+    for i in 0..m.beside.len() { if m.beside[i] == NOBODY { loose += 1 } }
+    assert m.triangles() == 300 && loose == 0
+}
+
+test "explain: every model of the kit fits a frame three times over" {
+    let cloud = Model.cloud()?
+    let sizes: [u64; 8] = [Model.ball().triangles(), Model.ring().triangles(), Model.coin().triangles(), Model.gear().triangles(), Model.database().triangles(), Model.server().triangles(), Model.laptop().triangles(), cloud.triangles()]
+    for i in 0..8 { assert sizes[i] > 100 && sizes[i] < 2100 }
+}
+
+test "explain: a pipe is open at its ends only, and looks outward" {
+    let m = Model {}
+    m.add(pipe([bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(1.0, 1.0, 0.0)], 0.1, 8))
+    let loose: u64 = 0
+    for i in 0..m.beside.len() { if m.beside[i] == NOBODY { loose += 1 } }
+    assert m.triangles() == 128 && loose == 16
+    let f = m.faces[0]
+    let (a, b, c) = (m.at[f.a.to_u64()], m.at[f.b.to_u64()], m.at[f.c.to_u64()])
+    let ball = Model.ball()
+    let g = ball.faces[0]
+    let (p, q, r) = (ball.at[g.a.to_u64()], ball.at[g.b.to_u64()], ball.at[g.c.to_u64()])
+    assert b.sub(a).cross(c.sub(a)).dot(m.out[f.a.to_u64()]) * q.sub(p).cross(r.sub(p)).dot(ball.out[g.a.to_u64()]) > 0.0
+}
+
+test "explain: a part swings about its hinge, in the model's axes" {
+    let flag = Skin { hinge: .Some((bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 0.0))) }
+    // A quarter turn about x takes what stands toward the viewer (z) down (-y); the page's y points down.
+    let q = flag.swung(bloodshot.v3(1.0, 0.0, -1.0), 1.5707964, false)
+    assert (q.x - 1.0).abs() < 0.001 && (q.y - 1.0).abs() < 0.001 && q.z.abs() < 0.001
+    let still = Skin {}.swung(bloodshot.v3(1.0, 2.0, 3.0), 1.0, false)
+    assert still.x == 1.0 && still.y == 2.0
+}

@@ -1,0 +1,53 @@
+/// The code walk: one editor takes `payments.py` through seven states while the narrator explains it.
+/// Python words keep their identity from adapter to adapter.
+namespace bloodshot.code_walk
+
+pub struct Film { priv code: explain.Code }
+
+impl bloodshot.Painter for Film {
+    fn draw(film: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let style = v.style(ui.Style { bg: .Some(explain.BLACK) })
+        v.stack("root", ui.Box { style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            draw(explain.Pen {}, mut stage, mut v, t, film.code)
+        }
+    }
+}
+
+priv fn build_scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, std.sys.Stdio, bloodshot.TextHost } fails { bloodshot.Error } {
+    let code = load()?
+    // The beats carry their own times, so this film also renders without the narration.
+    let sound = explain.Sound.new()
+    if try { std.sys.Fs.exists("src/examples/studies/code_walk/voice/voice.json")? } catch { _ => false } {
+        let voice = explain.Voice.load("code_walk")?
+        narrate(mut voice)?
+        sound.say(voice, 2.0)
+    } else { std.sys.Stdio.eprintln("code_walk: no narration in films/code_walk/voice, rendering silent") }
+
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("state 0")
+    let when = steps()
+    for i in 0..when.len() {
+        seq.seek(when[i].at)
+        let _ = seq.beat("state ${i + 1}")
+    }
+    seq.seek(DURATION)
+    bloodshot.Scene<Film> {
+        title: "The code walk", duration_ns: DURATION, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Film { code }, auto_glide: true, audio: sound.clips, fonts: explain.fonts()?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(build_scene()?, opts)
+        } catch {
+            e => { std.sys.Stdio.eprintln("Code walk: ${e.detail}"); 1u8 }
+        }
+    }
+}

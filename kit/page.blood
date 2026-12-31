@@ -1,0 +1,120 @@
+/// The page around the picture: header, scene chip, footer line, captions and editor windows.
+namespace explain
+
+/// `topic  title`, top left. Give `t` and `type_at` to have it typed in.
+pub fn Pen.header(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, topic: str, title: str, t: u64 = 1, type_at: u64 = 0) {
+    let all = "$topic  $title"
+    let shown = if type_at == 0 { all.clone() } else { typed(all, t, type_at, 34.0) }
+    let cut = std.num.min<u64>(shown.len, topic.len)
+    let q = p.faded(if type_at == 0 { 1.0 } else { glide(t, type_at, 150) })
+    let x = q.text(mut stage, mut v, "topic", shown[0..cut], 70.0, 48.0, 15.0, AMBER)
+    let named = if type_at == 0 { 1.0 } else { glide(t, type_at + ((chars(topic) + 3.0) / 34.0 * 1_000_000_000.0).to_u64(), 150) }
+    if shown.len > cut { x = p.faded(named).text(mut stage, mut v, "title", shown[cut..shown.len], x, 48.0, 15.0, PAPER) }
+    if type_at > 0 { p.caret(mut stage, mut v, "caret_top", t, type_at, all, 34.0, x, 48.0) }
+}
+
+/// The block that types, and lingers half a second after the last character.
+priv fn Pen.caret(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, at: u64, s: str, cps: f32, x: f32, cy: f32) {
+    let done = at + (chars(s) / cps * 1_000_000_000.0).to_u64()
+    if t < at { return }
+    p.faded(glide(t, at, 150) * (1.0 - glide(t, done + bloodshot.ms(400), 200))).box(mut stage, mut v, key, ui.Rect.new(x + 1.0, cy - 8.0, 7.5, 16.0), BoxLook { fill: AMBER, width: 0.0, radius: 0.0 })
+}
+
+/// The scene chip, top right: a dot and a word.
+pub fn Pen.tag(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, text: str) {
+    let w = wide(text, 11.0) + 29.0
+    let x = 898.0 - w
+    p.box(mut stage, mut v, key, ui.Rect.new(x, 38.0, w, 20.0), BoxLook { fill: ui.Color.srgb(16u8, 16u8, 16u8, 1.0), rim: ui.Color.srgb(38u8, 38u8, 38u8, 1.0), radius: 10.0 })
+    p.box(mut stage, mut v, "${key}_dot", ui.Rect.new(x + 8.5, 45.0, 6.0, 6.0), BoxLook { fill: AMBER, width: 0.0, radius: 3.0 })
+    let _ = p.text(mut stage, mut v, "${key}_t", text, x + 21.0, 48.0, 11.0, PAPER)
+}
+
+/// One footer line. It types itself in at `at` (at 0 it is there) and stays until `until` or the next one.
+/// `more` goes on after `text`, every other piece from the first in `tone`.
+pub struct Foot { pub at: u64, pub text: str, pub more: Vec<str> = [], pub tone: Tone = Tone.Accent, pub until: u64 = NONE }
+
+priv const FOOT_CPS: f32 = 48.0
+
+pub fn Pen.footer(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, feet: Vec<Foot>) {
+    for i in 0..feet.len() {
+        let f = feet[i]
+        let until = if i + 1 < feet.len() { std.num.min<u64>(f.until, feet[i + 1].at) } else { f.until }
+        let gone = if until == NONE { 0.0 } else { bloodshot.ramp(t, until, bloodshot.ms(300)) }
+        if t < f.at || gone >= 1.0 { continue }
+        // The old line clears before the new one types.
+        let start = if f.at > 0 && i > 0 && feet[i - 1].until > f.at { f.at + bloodshot.ms(300) } else { f.at }
+        let all = f.text.clone()
+        for k in 0..f.more.len() { all.push(f.more[k]) }
+        let left = if f.at == 0 { all.len } else { typed(all, t, start, FOOT_CPS).len }
+        let q = p.faded((1.0 - gone) * (if f.at == 0 { 1.0 } else { glide(t, start, 150) }))
+        let x: f32 = 70.0
+        let seen: f32 = 0.0
+        for k in 0..f.more.len() + 1 {
+            let part = if k == 0 { f.text.clone() } else { f.more[k - 1].clone() }
+            let n = std.num.min<u64>(left, part.len)
+            if n == 0 { break }
+            let since = if f.at == 0 || k == 0 { 1.0 } else { glide(t, start + (seen / FOOT_CPS * 1_000_000_000.0).to_u64(), 150) }
+            seen += chars(part)
+            x = q.faded(since).text(mut stage, mut v, "foot${i}_$k", part[0..n], x, 502.0, 14.0, if k % 2 == 1 { f.tone.ink() } else { PAPER })
+            left -= n
+        }
+        if f.at > 0 { q.caret(mut stage, mut v, "caret$i", t, start, all, FOOT_CPS, x, 502.0) }
+    }
+}
+
+/// The caption being said now, centered in the footer's place. Use it or `footer`, not both.
+pub fn Pen.caption(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, caps: Vec<Caption>) {
+    for i in 0..caps.len() {
+        if t >= caps[i].from && t < caps[i].to {
+            let on = glide(t, caps[i].from, 120) * (1.0 - glide(t, caps[i].to - bloodshot.ms(120), 120))
+            let _ = p.faded(on).text(mut stage, mut v, "caption$i", caps[i].text, 480.0, 502.0, 16.0, PAPER, Align.Center)
+        }
+    }
+}
+
+/// An editor window with a file name in its bar. `quiet` drops the bright rim and dims the bar, for a page
+/// that is all code.
+pub fn Pen.window(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, r: ui.Rect, file: str, dot: ui.Color = GREEN, quiet: bool = false) {
+    p.box(mut stage, mut v, key, r, BoxLook { fill: PANEL, radius: 8.0, rim: if quiet { BAR } else { MUTED } })
+    if quiet {
+        p.box(mut stage, mut v, "${key}_bar", ui.Rect.new(r.x + 1.0, r.y + 1.0, r.w - 2.0, TITLE_BAR + 8.0), BoxLook { fill: ui.Color.srgb(17u8, 17u8, 17u8, 1.0), width: 0.0, radius: 7.0 })
+        p.box(mut stage, mut v, "${key}_body", ui.Rect.new(r.x + 1.0, r.y + TITLE_BAR, r.w - 2.0, 12.0), BoxLook { fill: PANEL, width: 0.0, radius: 0.0 })
+    }
+    p.line(mut v, "${key}_rule", [pt(r.x + 1.0, r.y + TITLE_BAR), pt(r.x + r.w - 1.0, r.y + TITLE_BAR)], LineLook { ink: if quiet { BAR } else { FAINT }, width: 0.8 })
+    p.box(mut stage, mut v, "${key}_dot", ui.Rect.new(r.x + 12.0, r.y + TITLE_BAR * 0.5 - 2.5, 5.0, 5.0), BoxLook { fill: if quiet { MUTED } else { dot }, width: 0.0, radius: 2.5 })
+    let _ = p.text(mut stage, mut v, "${key}_file", file, r.x + 25.0, r.y + TITLE_BAR * 0.5, if quiet { 11.0 } else { 12.0 }, if quiet { QUIET } else { PAPER })
+}
+
+/// Height of a window's bar. Leave this plus about 20 points above the first row of code.
+pub const TITLE_BAR: f32 = 26.0
+
+/// A whole page on its own ground, for a section that comes in through `Into.enter`: draw it first.
+pub fn Pen.sheet(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, radius: f32 = 0.0) {
+    p.box(mut stage, mut v, key, ui.Rect.new(0.0, 0.0, 960.0, 540.0), BoxLook { fill: BLACK, width: 0.0, radius })
+}
+
+/// A dip between two sections: `at` is when the old one starts to fade, and the new one takes over in the
+/// dark at `at + dur_ms / 2`.
+@derive(Copy)
+pub struct Dip { pub at: u64, pub dur_ms: u64 = 700 }
+
+/// How much of the section on screen shows. Pass it to `Camera.open` or `fade_page`.
+pub fn Dip.alpha(d: Dip, t: u64) -> f32 {
+    let half = d.dur_ms / 2
+    let u = if t < d.at + bloodshot.ms(half) { 1.0 - bloodshot.ramp(t, d.at, bloodshot.ms(half)) } else { bloodshot.ramp(t, d.at + bloodshot.ms(half), bloodshot.ms(half)) }
+    // Layers blend in linear light; squared, the fade looks even.
+    let s = u * u * (3.0 - 2.0 * u)
+    s * s
+}
+
+/// Draws what follows as one picture at `alpha`, until `explain.close`.
+pub fn fade_page(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, alpha: f32) -> Pen {
+    if alpha <= 0.004 { return Pen { alpha: 0.0 } }
+    if alpha < 1.0 { stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: alpha }) }
+    Pen { group: alpha }
+}
+
+test "explain: a dip is dark in the middle and whole at both ends" {
+    let d = Dip { at: bloodshot.ms(1000), dur_ms: 700 }
+    assert d.alpha(0) == 1.0 && d.alpha(bloodshot.ms(1350)) == 0.0 && d.alpha(bloodshot.ms(1700)) == 1.0
+}

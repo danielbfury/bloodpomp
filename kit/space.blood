@@ -1,0 +1,154 @@
+/// Space: what every piece with depth shares. A small lens, turning, noise that never changes from frame
+/// to frame, and the record of what struck what.
+/// Points in space are page points: x right, y down, z away from the viewer, about the object's middle.
+namespace explain
+
+/// 0 to 1, the same for the same pair every time. Use it wherever a film would want chance.
+pub fn chance(i: u64, salt: u32) -> f32 {
+    let h = i.to_u32().wrapping_mul(0x9e3779b1u32) ^ salt.wrapping_mul(0x85ebca77u32)
+    h = (h ^ (h >> 15u32)).wrapping_mul(0x2c1b3c6du32)
+    h = (h ^ (h >> 12u32)).wrapping_mul(0x297a2d39u32)
+    h = h ^ (h >> 15u32)
+    (h >> 8u32).to_f32() / 16777216.0
+}
+
+/// Seconds since `at`, or -1 before it. For the clocks of `burst`, `age` and the like.
+pub fn since(t: u64, at: u64) -> f32 { if t < at { -1.0 } else { (t - at).to_f32() / 1_000_000_000.0 } }
+
+/// 0 below 0, 1 above 1, and an S between.
+pub fn soft(u: f32) -> f32 { let x = ui.clamp01(u); x * x * (3.0 - 2.0 * x) }
+
+/// A turn about the upright axis (`yaw`), then toward or away from the viewer (`pitch`), then in the
+/// page (`roll`), in radians.
+@derive(Copy)
+pub struct Turn { pub yaw: f32 = 0.0, pub pitch: f32 = 0.0, pub roll: f32 = 0.0 }
+
+pub fn Turn.of(o: Turn, p: bloodshot.V3) -> bloodshot.V3 {
+    let (cy, sy) = (std.f32.cos(o.yaw), std.f32.sin(o.yaw))
+    let (cp, sp) = (std.f32.cos(o.pitch), std.f32.sin(o.pitch))
+    let (cr, sr) = (std.f32.cos(o.roll), std.f32.sin(o.roll))
+    let (x, z) = (p.x * cy + p.z * sy, p.z * cy - p.x * sy)
+    let (y, w) = (p.y * cp - z * sp, p.y * sp + z * cp)
+    bloodshot.v3(x * cr - y * sr, x * sr + y * cr, w)
+}
+
+/// How much larger a point `z` behind the page looks than one on it.
+pub fn lens(z: f32) -> f32 { FOCAL / std.num.max<f32>(FOCAL + z, FOCAL * 0.1) }
+
+/// A blow that landed: where on the page, how long ago, how hard, and its color. `Pen.packet` and
+/// `Pen.bolt` leave one; an orb or a shield drawn after them finds it by itself.
+@derive(Copy)
+pub struct Strike { pub at: ui.canvas.Pt, pub age: f32, pub power: f32 = 1.0, pub ink: ui.Color = BLUE }
+
+/// Leaves a strike on the page at local point `at` for what is drawn later.
+pub fn Pen.strike(p: Pen, mut stage: bloodshot.Stage, s: Strike) {
+    if s.age < 0.0 || s.age > 2.0 || p.blank() { return }
+    let c = p.point(s.at.x, s.at.y)
+    note(mut stage, ui.Rect.new(c.x, c.y, 1.0, 1.0), s.ink, IS_STRIKE, [s.age, s.power, p.group, p.depth], [0.0; 4])
+}
+
+/// The strikes within `reach` of a circle's edge, in local points.
+pub fn Pen.strikes(p: Pen, stage: bloodshot.Stage, x: f32, y: f32, r: f32, reach: f32 = REACH) -> Vec<Strike> {
+    let out: Vec<Strike> = []
+    for i in 0..stage.lights.len() {
+        let q = stage.lights[i]
+        if (q.flags & IS_STRIKE) == 0u32 { continue }
+        let a = unhalf(q.radii)
+        if a[3] != p.depth { continue }
+        let c = std.simd.f32x4.to_array(q.rect)
+        let at = pt((c[0] - p.x) / p.scale, (c[1] - p.y) / p.scale)
+        if (ui.canvas.Pt.dist(at, pt(x, y)) - r).abs() <= reach { out.push(Strike { at, age: a[0], power: a[1], ink: ink_of(q) }) }
+    }
+    out
+}
+
+/// The light that falls on local point `at` from the packets and bolts drawn so far: color times power.
+pub fn Pen.light_at(p: Pen, lamps: Vec<Lamp>, at: ui.canvas.Pt) -> ui.Color {
+    let c = p.point(at.x, at.y)
+    let sum = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    for i in 0..lamps.len() {
+        let l = lamps[i]
+        let k = l.power * l.falloff(ui.canvas.Pt.dist(c, l.at))
+        if k > 0.002 { sum = ui.Color { r: sum.r + l.ink.r * k, g: sum.g + l.ink.g * k, b: sum.b + l.ink.b * k, a: 1.0 } }
+    }
+    sum
+}
+
+/// The lights near a circle, in page points, for `light_at`. A flash is for rims, so it is left out.
+pub fn Pen.lamps_near(p: Pen, stage: bloodshot.Stage, x: f32, y: f32, r: f32) -> Vec<Lamp> {
+    let c = p.point(x, y)
+    let out: Vec<Lamp> = []
+    for i in 0..stage.lights.len() {
+        let q = stage.lights[i]
+        if (q.flags & IS_LAMP) == 0u32 || (q.flags & IS_FLASH) != 0u32 { continue }
+        let a = unhalf(q.radii)
+        if a[3] != p.depth { continue }
+        let b = std.simd.f32x4.to_array(q.rect)
+        let l = Lamp { at: pt(b[0] + b[2] * 0.5, b[1] + b[3] * 0.5), radius: a[0], power: a[1], ink: ink_of(q), pool: (q.flags & IS_POOL) != 0u32 }
+        if ui.canvas.Pt.dist(c, l.at) < l.radius + r * p.scale { out.push(l) }
+    }
+    out
+}
+
+/// One round dot of a cloud, in local points.
+@derive(Copy)
+pub struct Dot { pub at: ui.canvas.Pt, pub r: f32, pub ink: ui.Color }
+
+/// Draws any number of dots, the first at the back.
+pub fn Pen.dots(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, dots: Vec<Dot>) {
+    let part: u64 = 0
+    while part * STROKES < dots.len() {
+        let from = part * STROKES
+        let to = std.num.min<u64>(from + STROKES, dots.len())
+        v.canvas("${key}_$part", ui.Size { w: 960.0, h: 540.0 }, { mut c, _ =>
+            for i in from..to {
+                let d = dots[i]
+                let r = d.r * p.scale
+                // A disc is a ring as wide as it is far from its middle.
+                c.arc(p.point(d.at.x, d.at.y), r * 0.5, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: r, ink: p.ink(d.ink) })
+            }
+        })
+        part += 1
+    }
+}
+
+/// A straight stroke of light, in local points.
+@derive(Copy)
+pub struct Streak { pub a: ui.canvas.Pt, pub b: ui.canvas.Pt, pub width: f32, pub ink: ui.Color }
+
+/// Draws any number of streaks, the first at the back.
+pub fn Pen.streaks(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, all: Vec<Streak>) {
+    let part: u64 = 0
+    while part * STROKES < all.len() {
+        let from = part * STROKES
+        let to = std.num.min<u64>(from + STROKES, all.len())
+        v.canvas("${key}_$part", ui.Size { w: 960.0, h: 540.0 }, { mut c, _ =>
+            for i in from..to {
+                let s = all[i]
+                c.line(p.point(s.a.x, s.a.y), p.point(s.b.x, s.b.y), ui.canvas.StrokeStyle { width: s.width * p.scale, ink: p.ink(s.ink), caps: ui.CAP_ROUND })
+            }
+        })
+        part += 1
+    }
+}
+
+/// How far something thrown at `speed` has come in `s` seconds, slowed by `drag` and pulled by `pull`.
+pub fn thrown(speed: f32, pull: f32, drag: f32, s: f32) -> f32 {
+    let t = std.num.max<f32>(s, 0.0)
+    let gone = (1.0 - std.f32.exp(-drag * t)) / drag
+    speed * gone + pull * (t - gone) / drag
+}
+
+test "explain: chance is steady and even" {
+    let sum: f32 = 0.0
+    for i in 0..1000 { sum += chance(i, 7u32) }
+    assert chance(5, 3u32) == chance(5, 3u32) && chance(5, 3u32) != chance(6, 3u32)
+    assert (sum / 1000.0 - 0.5).abs() < 0.04
+}
+
+test "explain: a turn keeps lengths, and a quarter of yaw brings the side to the front" {
+    let p = Turn { yaw: 0.7, pitch: -0.4, roll: 1.1 }.of(bloodshot.v3(3.0, 4.0, 12.0))
+    assert (p.length() - 13.0).abs() < 0.001
+    let q = Turn { yaw: 1.5707964 }.of(bloodshot.v3(1.0, 0.0, 0.0))
+    assert (q.z + 1.0).abs() < 0.0001 && lens(-100.0) > 1.0 && lens(100.0) < 1.0
+}

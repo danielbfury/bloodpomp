@@ -1,0 +1,212 @@
+/// The code walk: seven states of `payments.py`, and when each line is talked about. Two films share it:
+/// `code_walk` alone, and `abstraction`, which links to this file and plays it in the middle.
+/// Times come from the original film's plan, which took them from the narration's word timings.
+namespace bloodshot.code_walk
+
+pub const DURATION: u64 = 105386999998
+
+priv const STATES: [str; 7] = [
+    "class IPayment(Protocol):
+    def pay(self, amount: Decimal) -> str: ...
+    def refund(self, payment_id: str) -> None: ...",
+    "# Stripe's code. We can't change it.
+class StripeClient:
+    def charge(self, cents: int) -> str: ...
+    def reverse(self, charge_id: str) -> None: ...",
+    "# StripeClient has: charge(cents), reverse(charge_id)
+
+class StripePayment(IPayment):
+    def __init__(self, stripe: StripeClient) -> None:
+        self.stripe = stripe
+
+    def pay(self, amount: Decimal) -> str:
+        return self.stripe.charge(int(amount * 100))
+
+    def refund(self, payment_id: str) -> None:
+        self.stripe.reverse(payment_id)",
+    "class WisePayment(IPayment):
+    def __init__(self, wise: WiseClient) -> None:
+        self.wise = wise
+
+    def pay(self, amount: Decimal) -> str:
+        self.wise.login()
+        return self.wise.send_money(amount)
+
+    def refund(self, payment_id: str) -> None:
+        self.wise.cancel_transfer(payment_id)",
+    "class PayPalPayment(IPayment):
+    def __init__(self, paypal: PayPalClient) -> None:
+        self.paypal = paypal
+
+    def pay(self, amount: Decimal) -> str:
+        self.paypal.connect()
+        order_id = self.paypal.create_order(amount)
+        self.paypal.confirm_order(order_id)
+        return order_id
+
+    def refund(self, payment_id: str) -> None:
+        self.paypal.return_money(payment_id)",
+    "class Checkout:
+    def __init__(self, payment: IPayment) -> None:
+        self.payment = payment
+
+    def place_order(self, total: Decimal) -> str:
+        return self.payment.pay(total)
+
+# Pick one. Checkout doesn't change.",
+    "class Checkout:
+    def __init__(self, payment: IPayment) -> None:
+        self.payment = payment
+
+    def place_order(self, total: Decimal) -> str:
+        return self.payment.pay(total)
+
+# Pick one. Checkout doesn't change.
+match settings.provider:
+    case Provider.STRIPE: checkout = Checkout(StripePayment(StripeClient()))
+    case Provider.WISE:   checkout = Checkout(WisePayment(WiseClient()))
+    case Provider.PAYPAL: checkout = Checkout(PayPalPayment(PayPalClient()))
+    case _: assert_never(settings.provider)",
+]
+
+pub fn steps() -> Vec<explain.Step> {
+    [
+        explain.Step { at: 14298000000, swap: true, plus: false }
+        explain.Step { at: 25337000000, swap: true, plus: false }
+        explain.Step { at: 40655000000, swap: false, plus: false }
+        explain.Step { at: 50294000000, swap: false, plus: false }
+        explain.Step { at: 62811999999, swap: true, plus: true }
+        explain.Step { at: 75530999999, swap: false, plus: true }
+    ]
+}
+
+priv fn mark(mut code: explain.Code) {
+    code.light(3980000000, [1, 2])
+    code.light(7859000000, [1])
+    code.light(10899000000, [2])
+    code.light(13898000000, [])
+    code.light(20018000000, [2])
+    code.light(22018000000, [2, 3])
+    code.light(24937000000, [])
+    code.light(29057000000, [2])
+    code.light(31137000000, [7, 10])
+    code.light(33576000000, [3, 4])
+    code.light(36776000000, [7])
+    code.light(40255000000, [])
+    code.light(44135000000, [5])
+    code.light(45055000000, [5, 6])
+    code.light(46535000000, [8, 9])
+    code.light(49894000000, [])
+    code.light(52414000000, [5])
+    code.light(53294000000, [5, 6])
+    code.light(54054000000, [5, 6, 7])
+    code.light(55134000000, [4, 10])
+    code.light(56833000000, [10, 11])
+    code.light(57333000000, [6])
+    code.light(59973000000, [6, 7])
+    code.light(62411999999, [])
+    code.light(65931999999, [1])
+    code.light(68371999999, [1, 2])
+    code.light(72931999999, [5])
+    code.light(75130999999, [])
+    code.light(76930999999, [8, 9, 10, 11, 12])
+    code.light(77970999999, [8])
+    code.light(79970999999, [8, 9])
+    code.light(80420999999, [8, 10])
+    code.light(80870999999, [8, 11])
+    code.light(82210999999, [9])
+    code.light(87469999999, [12])
+    code.light(99067999998, [9])
+    code.light(99707999998, [10])
+    code.light(100347999998, [11])
+    code.light(101227999998, [0, 1, 2, 3, 4, 5, 6])
+    code.light(103227999998, [])
+    code.underline(3980000000, 7539000000, explain.Span { row: 1, col: 4, len: 42 })
+    code.underline(4130000000, 7539000000, explain.Span { row: 2, col: 4, len: 46 })
+    code.underline(7859000000, 10899000000, explain.Span { row: 1, col: 4, len: 42 })
+    code.underline(10899000000, 13898000000, explain.Span { row: 2, col: 4, len: 46 })
+    code.underline(16898000000, 18738000000, explain.Span { row: 0, col: 0, len: 36 }, explain.Tone.Accent)
+    code.underline(20018000000, 24937000000, explain.Span { row: 2, col: 8, len: 24 })
+    code.underline(22018000000, 24937000000, explain.Span { row: 3, col: 8, len: 29 })
+    code.underline(29057000000, 31137000000, explain.Span { row: 2, col: 19, len: 10 })
+    code.underline(31137000000, 33016000000, explain.Span { row: 7, col: 15, len: 18 })
+    code.underline(31337000000, 33016000000, explain.Span { row: 10, col: 8, len: 19 })
+    code.underline(33576000000, 36776000000, explain.Span { row: 3, col: 23, len: 20 })
+    code.underline(33726000000, 36776000000, explain.Span { row: 4, col: 8, len: 20 })
+    code.underline(36776000000, 40255000000, explain.Span { row: 7, col: 34, len: 17 })
+    code.underline(38136000000, 40255000000, explain.Span { row: 7, col: 15, len: 18 })
+    code.underline(44135000000, 46535000000, explain.Span { row: 5, col: 8, len: 17 })
+    code.underline(45055000000, 46535000000, explain.Span { row: 6, col: 15, len: 28 })
+    code.underline(47255000000, 49894000000, explain.Span { row: 9, col: 8, len: 25 })
+    code.underline(52414000000, 55134000000, explain.Span { row: 5, col: 8, len: 21 })
+    code.underline(53294000000, 55134000000, explain.Span { row: 6, col: 19, len: 32 })
+    code.underline(54054000000, 55134000000, explain.Span { row: 7, col: 8, len: 35 })
+    code.underline(55134000000, 57333000000, explain.Span { row: 4, col: 4, len: 38 })
+    code.underline(55284000000, 57333000000, explain.Span { row: 10, col: 4, len: 42 })
+    code.underline(56833000000, 57333000000, explain.Span { row: 11, col: 8, len: 24 })
+    code.underline(57933000000, 62411999999, explain.Span { row: 6, col: 8, len: 8 })
+    code.underline(59973000000, 62411999999, explain.Span { row: 7, col: 8, len: 35 })
+    code.underline(65931999999, 72931999999, explain.Span { row: 1, col: 23, len: 17 })
+    code.underline(68371999999, 72931999999, explain.Span { row: 2, col: 8, len: 22 })
+    code.underline(72931999999, 75130999999, explain.Span { row: 5, col: 15, len: 23 })
+    code.underline(77970999999, 82210999999, explain.Span { row: 8, col: 6, len: 17 })
+    code.underline(83730999999, 87469999999, explain.Span { row: 9, col: 60, len: 14 })
+    code.underline(84810999999, 87469999999, explain.Span { row: 9, col: 46, len: 14 })
+    code.underline(85930999999, 87469999999, explain.Span { row: 9, col: 37, len: 9 })
+    code.underline(87469999999, 98547999998, explain.Span { row: 12, col: 4, len: 39 }, explain.Tone.Accent)
+    code.note(5060000000, 7539000000, explain.Span { row: 2, col: 4, len: 46 }, ["names, ", "no bodies"], explain.Tone.Accent, true)
+    code.note(9139000000, 10899000000, explain.Span { row: 1, col: 4, len: 42 }, ["amount in · ", "id out"], explain.Tone.Accent, false)
+    code.note(11199000000, 13898000000, explain.Span { row: 2, col: 4, len: 46 }, ["", "takes that id"], explain.Tone.Accent, false)
+    code.note(23058000000, 24937000000, explain.Span { row: 3, col: 8, len: 29 }, ["not ", "Pay", " · not ", "Refund"], explain.Tone.Accent, true)
+    code.note(31337000000, 33016000000, explain.Span { row: 10, col: 8, len: 19 }, ["", "passes the call on"], explain.Tone.Request, true)
+    code.note(33876000000, 36776000000, explain.Span { row: 3, col: 23, len: 20 }, ["", "handed in when it's made"], explain.Tone.Accent, true)
+    code.note(37076000000, 40255000000, explain.Span { row: 7, col: 34, len: 17 }, ["", "× 100 = cents"], explain.Tone.Accent, false)
+    code.note(55434000000, 57333000000, explain.Span { row: 10, col: 4, len: 42 }, ["same two, ", "IPayment"], explain.Tone.Accent, false)
+    code.note(68371999999, 69811999999, explain.Span { row: 1, col: 23, len: 17 }, ["", "handed in when it's made"], explain.Tone.Accent, false)
+    code.note(69911999999, 72931999999, explain.Span { row: 1, col: 23, len: 17 }, ["chosen ", "outside"], explain.Tone.Accent, false)
+    code.note(78170999999, 82210999999, explain.Span { row: 8, col: 6, len: 17 }, ["Provider: ", "STRIPE · WISE · PAYPAL"], explain.Tone.Accent, false)
+    code.note(90669999999, 94008999998, explain.Span { row: 12, col: 4, len: 39 }, ["forgot one? ", "error"], explain.Tone.Error, true)
+    code.note(94108999998, 98547999998, explain.Span { row: 12, col: 4, len: 39 }, ["flagged ", "before it runs"], explain.Tone.Error, true)
+    code.note(101227999998, 106386999998, explain.Span { row: 5, col: 15, len: 23 }, ["checkout ", "doesn't change"], explain.Tone.Success, false)
+}
+
+/// Places the thirteen clips of the walk, which starts at `from` on the film's clock.
+pub fn narrate(mut voice: explain.Voice, from: u64 = 0) fails { bloodshot.Error } {
+    let _ = voice.place_part("code-interface", from + 1300000000, 0, 5439000000)?
+    let _ = voice.place_part("code-promise", from + 7539000000, 0, 5359000000)?
+    let _ = voice.place_part("code-stripe", from + 15298000000, 0, 2840000000)?
+    let _ = voice.place_part("code-stripe-names", from + 18738000000, 0, 5199000000)?
+    let _ = voice.place_part("code-stripe", from + 25337000000, 2840000000, 9919000000)?
+    let _ = voice.place_part("code-stripe-wrap", from + 33016000000, 0, 6239000000)?
+    let _ = voice.place_part("code-wise-paypal", from + 41655000000, 0, 4280000000)?
+    let _ = voice.place_part("code-wise-refund", from + 46535000000, 0, 2159000000)?
+    let _ = voice.place_part("code-wise-paypal", from + 50294000000, 4280000000, 10719000000)?
+    let _ = voice.place_part("code-paypal-id", from + 57333000000, 0, 4078999999)?
+    let _ = voice.place_part("code-checkout", from + 63811999999, 0, 3240000000)?
+    let _ = voice.place_part("code-checkout-why", from + 67651999999, 0, 6479000000)?
+    let _ = voice.place_part("code-pick", from + 76530999999, 0, 10239000000)?
+    let _ = voice.place_part("code-pick-else", from + 87469999999, 0, 5518999999)?
+    let _ = voice.place_part("code-pick-checker", from + 93688999998, 0, 4159000000)?
+    let _ = voice.place_part("code-checkout", from + 98547999998, 3240000000, 6879000000)?
+}
+
+/// The walk, ready to draw.
+pub fn load() -> explain.Code fails { bloodshot.Error } {
+    let states: Vec<str> = []
+    for i in 0..7 { states.push(STATES[i].clone()) }
+    let code = explain.Code.new(explain.CodeSpec {
+        lang: explain.Lang.Python, states, steps: steps()
+        x: 139.0, y: 145.0, size: 14.0, row: 22.0, left: 107.0, right: 853.0, bottom: 469.5
+    })?
+    mark(mut code)
+    code
+}
+
+/// The whole page of the walk, `t` after it starts.
+pub fn draw(page: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, code: explain.Code) {
+    page.header(mut stage, mut v, "abstraction", "the payment script")
+    page.faded(explain.show(t, bloodshot.ms(200))).tag(mut stage, mut v, "tag", "the code")
+    page.window(mut stage, mut v, "editor", ui.Rect.new(106.0, 92.5, 748.0, 377.0), "payments.py", explain.MUTED, true)
+    page.code(mut stage, mut v, t, code)
+    page.footer(mut stage, mut v, t, [explain.Foot { at: bloodshot.ms(1150), text: "python 3.12 · ", more: ["Stripe's ... is for display"], tone: explain.Tone.Quiet }])
+}

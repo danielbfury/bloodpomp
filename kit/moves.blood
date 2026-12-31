@@ -1,0 +1,294 @@
+/// Moves of the whole page and bursts over it: a jolt, a hand that holds the camera, confetti, and the ways
+/// one section gives way to the next. psychopomp's recipes; its pixels are half points here.
+namespace explain
+
+/// A blow to the page at `at`: it is shoved along (`x`, `y`), springs back and trembles. `power` 1 is a full
+/// hit; 0.3 suits a card that lands.
+@derive(Copy)
+pub struct Jolt { pub at: u64, pub x: f32 = 0.0, pub y: f32 = 1.0, pub power: f32 = 1.0 }
+
+/// Opens a layer that shakes: draw the page through the pen it returns, then `explain.close`. `sway` is a
+/// camera held by hand: 1 is a gentle one, 0 a tripod. Not around a `Camera.open`: layers do not nest.
+pub fn shaken(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: u64, jolts: [Jolt], sway: f32 = 0.0) -> Pen {
+    let s = bloodshot.secs(t)
+    let (x, y, roll, punch) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..jolts.len {
+        let j = jolts[i]
+        let age = since(t, j.at)
+        if age < 0.0 || age > 1.4 { continue }
+        let long = std.num.max<f32>(std.f32.sqrt(j.x * j.x + j.y * j.y), 0.001)
+        // Out in two frames, back past rest, and still.
+        let shove = 8.0 * j.power * (if age < 0.04 { soft(age / 0.04) } else { std.f32.exp(-(age - 0.04) * 6.0) * std.f32.cos((age - 0.04) * 13.0) })
+        let left = 1.0 - bloodshot.smoother(ui.clamp01(age / 0.8))
+        let rumble = j.power * left * j.power * left
+        x += j.x / long * shove + 5.0 * rumble * tremble(s * 16.0, 1u32)
+        y += j.y / long * shove + 5.0 * rumble * tremble(s * 16.0, 2u32)
+        roll += 0.46 * rumble * tremble(s * 16.0, 3u32)
+        punch += 0.022 * j.power * left * left
+    }
+    x += 3.5 * sway * tremble(s * 0.55, 21u32)
+    y += 3.5 * sway * tremble(s * 0.55 + 0.31, 22u32)
+    roll += 0.12 * sway * tremble(s * 0.55 + 0.57, 23u32)
+    // Larger by what the shove and the turn would uncover.
+    let k = 1.0 + punch + roll.abs() * 0.0105 + 0.008 * std.num.min<f32>(sway, 1.0)
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform { tx: x, ty: y, rotate_deg: roll, sx: k, sy: k, anchor_x: 480.0, anchor_y: 270.0 })
+    stage.bleed_begin(v)
+    Pen { moving: true }
+}
+
+/// Smooth chance: -1 to 1, changing about once for each whole step of `x`.
+pub fn tremble(x: f32, salt: u32) -> f32 {
+    let one = wave_at(x, salt) * 0.7 + wave_at(x * 2.1, salt + 7u32) * 0.3
+    one
+}
+priv fn wave_at(x: f32, salt: u32) -> f32 {
+    let i = std.f32.floor(x)
+    let a = chance(i.to_u64(), salt) * 2.0 - 1.0
+    let b = chance(i.to_u64() + 1, salt) * 2.0 - 1.0
+    a + (b - a) * soft(x - i)
+}
+
+/// A burst of paper and sparks for a success, from (`x`, `y`) at `at`. It is gone after 3.6 s.
+@derive(Copy)
+pub struct Confetti {
+    pub x: f32
+    pub y: f32
+    pub at: u64
+    pub count: u64 = 140
+    /// Points a second for the fastest piece.
+    pub speed: f32 = 850.0
+    /// Aim, in degrees clockwise from straight up, and half the width of the cone.
+    pub aim: f32 = 0.0
+    pub spread: f32 = 55.0
+    pub pull: f32 = 600.0
+    pub seed: u32 = 1u32
+}
+
+pub fn Pen.confetti(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, c: Confetti) {
+    let age = since(t, c.at)
+    if age < 0.0 || age > 3.6 || p.blank() { return }
+    let tones = [AMBER, GREEN, BLUE, PAPER]
+    let tris: Vec<ui.engine.TriInst> = []
+    let sparks: Vec<Streak> = []
+    if age < 0.2 {
+        let u = age / 0.2
+        let sk = bloodshot.Sketch.new()
+        p.halo(mut sk, pt(c.x, c.y), 6.0 + 18.0 * (1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)), 0.8 * (1.0 - u) * (1.0 - u), AMBER)
+        paint(mut v, "${key}_flash", sk)
+    }
+    for i in 0..c.count {
+        let h = [0.0f32; 17]
+        for k in 0..17 { h[k] = chance(i, c.seed * 40503u32 + k.to_u32() * 7919u32) }
+        let spark = h[0] < 0.24
+        let a = (c.aim + c.spread * (h[1] + h[2] - 1.0)) * 0.0174533
+        let (speed, drag, pull, life) = if spark { (c.speed * (0.55 + 0.75 * h[3]), 3.4 + 1.2 * h[4], c.pull * 0.2, 0.45 + 0.6 * h[5]) } else { (c.speed * (0.3 + 0.7 * std.f32.pow(h[3], 0.6)), 1.3 + 1.2 * h[4], c.pull, 2.4 + 1.1 * h[5]) }
+        if age >= life { continue }
+        let fade = 1.0 - soft((age - (life - 0.5)) / 0.5)
+        let pop = soft(age / 0.05)
+        let (x, y) = (c.x + thrown(speed * std.f32.sin(a), 0.0, drag, age), c.y + thrown(-speed * std.f32.cos(a), pull, drag, age))
+        let ink = tones[std.num.min<u64>((h[16] * 4.0).to_u64(), 3)]
+        if spark {
+            let glow = std.f32.pow(1.0 - age / life, 1.4) * (0.6 + 0.4 * std.f32.sin(age * (24.0 + 14.0 * h[6]) + 6.28 * h[7])) * fade
+            let arm = (3.5 + 3.5 * h[14]) * pop * 0.6
+            let hot = bloodshot.with_alpha(bloodshot.mix_color(ink, WHITE, 0.5), ui.clamp01(glow))
+            sparks.push(Streak { a: pt(x - arm, y), b: pt(x + arm, y), width: 0.7, ink: hot })
+            sparks.push(Streak { a: pt(x, y - arm), b: pt(x, y + arm), width: 0.7, ink: hot })
+            continue
+        }
+        x += (8.0 + 13.0 * h[6]) * std.f32.sin(age * (2.6 + 2.4 * h[7]) + 6.28 * h[8]) * soft(age / 0.8)
+        let spin = (2.0 + 5.0 * h[9]) * (if h[10] < 0.5 { -1.0 } else { 1.0 })
+        let turn = 6.28 * h[11] + spin * (0.35 * age + 1.0 - std.f32.exp(-1.4 * age))
+        let flip = std.f32.cos(6.28 * h[12] + (6.0 + 9.0 * h[13]) * age)
+        let (w, d) = ((3.0 + 2.0 * h[14]) * pop * std.num.max<f32>(flip.abs(), 0.08), (1.5 + 0.75 * h[15]) * pop)
+        // The back of the paper is darker.
+        let face = if flip < 0.0 { bloodshot.mix_color(ink, BLACK, 0.45) } else { ink }
+        let (cs, sn) = (std.f32.cos(turn), std.f32.sin(turn))
+        let at = p.point(x, y)
+        let (ux, uy, wx, wy) = (cs * w * p.scale, sn * w * p.scale, -sn * d * p.scale, cs * d * p.scale)
+        tris.push(ui.engine.tri_inst(at.x - ux - wx, at.y - uy - wy, at.x + ux - wx, at.y + uy - wy, at.x + ux + wx, at.y + uy + wy, face, face, face, p.alpha * fade, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+        tris.push(ui.engine.tri_inst(at.x - ux - wx, at.y - uy - wy, at.x + ux + wx, at.y + uy + wy, at.x - ux + wx, at.y - uy + wy, face, face, face, p.alpha * fade, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
+    }
+    faces(mut stage, mut v, key, tris)
+    p.streaks(mut v, "${key}_sparks", sparks)
+}
+
+/// How one section gives way to the next. `Zoom` and `Dip` are `Into` and `Dip`; these are the rest.
+/// `Fade`: a plain change. `Push`: both travel, the next thing along. `Slide`: a new sheet on top. `Whip`: a
+/// fast pan to somewhere else. `Wipe`: before and after. `Iris`: out of one point. `Flip`: the other side of
+/// the same thing. `Cube`: the next face of one thing. `Flash`: a cut on a hit.
+@derive(Copy, Eq)
+pub enum How { Fade, Push, Slide, Whip, Wipe, Iris, Flip, Cube, Flash }
+
+/// Which way the page travels.
+@derive(Copy, Eq)
+pub enum Way { Left, Right, Up, Down }
+
+/// A change of section from `at`. Draw the old section through `leave` until `Swap.done`, and the new one
+/// after it through `enter` from `at` on, each closed with `explain.close`:
+/// ```
+/// if t < cut.done() { let p = cut.leave(mut stage, mut v, t); film.one(p, ..); explain.close(mut stage, v) }
+/// if t >= cut.at { let p = cut.enter(mut stage, mut v, t); film.two(p, ..); explain.close(mut stage, v) }
+/// ```
+/// Each is drawn flat in a layer, so neither may open layers of its own while the change runs.
+@derive(Copy)
+pub struct Swap {
+    pub at: u64
+    pub how: How
+    pub ms: u64 = 700
+    pub way: Way = Way.Left
+    /// Where an iris opens.
+    pub x: f32 = 480.0
+    pub y: f32 = 270.0
+}
+
+pub fn Swap.done(s: Swap) -> u64 { s.at + bloodshot.ms(s.ms) }
+
+priv fn Swap.step(s: Swap) -> (f32, f32) {
+    match s.way { Way.Left => (-1.0, 0.0), Way.Right => (1.0, 0.0), Way.Up => (0.0, -1.0), Way.Down => (0.0, 1.0) }
+}
+
+/// The section that goes.
+pub fn Swap.leave(s: Swap, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) -> Pen { s.part(mut stage, mut v, t, false) }
+/// The section that comes.
+pub fn Swap.enter(s: Swap, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) -> Pen { s.part(mut stage, mut v, t, true) }
+
+priv fn Swap.part(s: Swap, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, new: bool) -> Pen {
+    let u = bloodshot.ramp(t, s.at, bloodshot.ms(s.ms))
+    // At rest a section is drawn as it is, on the page itself.
+    if u <= 0.0 && !new || u >= 1.0 && new { return Pen {} }
+    if u <= 0.0 || u >= 1.0 { return Pen { alpha: 0.0 } }
+    let e = bloodshot.smoother(u)
+    let (dx, dy) = s.step()
+    let (w, h) = (960.0f32, 540.0f32)
+    let x = bloodshot.gpu.LayerTransform {}
+    let away: f32 = if new { 1.0 - e } else { -e }
+    match s.how {
+        // Squared, because light adds up evenly and the eye does not.
+        How.Fade => { x = bloodshot.gpu.LayerTransform { opacity: if new { e * e } else { 1.0 } } }
+        How.Push | How.Whip => {
+            let go = if s.how == How.Push { e } else { bloodshot.smoother(e) }
+            let k = if new { 1.0 - go } else { -go }
+            x = bloodshot.gpu.LayerTransform { tx: -dx * k * w, ty: -dy * k * h }
+        }
+        How.Slide => {
+            let settle = if new { std.f32.exp(-7.0 * u) * std.f32.cos(3.4 * u) * (1.0 - u) } else { 0.0 }
+            x = if new { bloodshot.gpu.LayerTransform { tx: -dx * settle * w, ty: -dy * settle * h } } else { bloodshot.gpu.LayerTransform { tx: dx * e * w * 0.08, ty: dy * e * h * 0.08, opacity: 1.0 - 0.75 * e } }
+        }
+        How.Flash => { x = bloodshot.gpu.LayerTransform { opacity: if new == (u >= 0.3) { 1.0 } else { 0.0 } } }
+        How.Flip => { x = bloodshot.gpu.LayerTransform { opacity: if new == (e >= 0.5) { 1.0 } else { 0.0 } } }
+        How.Cube | How.Wipe | How.Iris => {}
+    }
+    stage.layer_begin(v, x)
+    stage.bleed_begin(v)
+    let page = ui.Rect.new(0.0, 0.0, 1920.0, 1080.0)
+    match s.how {
+        How.Whip => {
+            // The faster it goes, the longer the streak.
+            let speed = 1.0 - (2.0 * e - 1.0).abs()
+            stage.layer_effect(bloodshot.gpu.LayerEffect.directional_blur(bloodshot.gpu.DirectionalBlur { length_px: 160.0 * speed * speed, angle_deg: if dx != 0.0 { 0.0 } else { 90.0 } }))
+        }
+        How.Wipe => if new {
+            let (cx, cy) = (960.0 - dx * 1920.0 * (1.0 - e), 540.0 - dy * 1080.0 * (1.0 - e))
+            stage.layer_effect(bloodshot.gpu.LayerEffect.mask(bloodshot.gpu.Mask { shape: bloodshot.gpu.MaskShape.RoundedBox, center_x_px: cx, center_y_px: cy, half_width_px: 960.0, half_height_px: 540.0 }))
+        }
+        How.Iris => if new {
+            let r = 2300.0 * e * e
+            stage.layer_effect(bloodshot.gpu.LayerEffect.mask(bloodshot.gpu.Mask { center_x_px: s.x * 2.0, center_y_px: s.y * 2.0, half_width_px: r, half_height_px: r, feather_px: 2.0 }))
+        }
+        How.Flip => {
+            let a = (if new { e - 1.0 } else { e }) * 3.1415927
+            stage.layer_effect(bloodshot.gpu.LayerEffect.corner_pin(page, s.turned(a, 0.0, 420.0 * std.f32.sin(3.1415927 * e))))
+        }
+        How.Cube => {
+            let a = (if new { e - 1.0 } else { e }) * 1.5707964
+            stage.layer_effect(bloodshot.gpu.LayerEffect.corner_pin(page, s.turned(a, if dx != 0.0 { w * 0.5 } else { h * 0.5 }, 330.0 * std.f32.sin(3.1415927 * e))))
+        }
+        _ => {}
+    }
+    let p = Pen { moving: true }
+    let name = if new { "swap_new" } else { "swap_old" }
+    p.sheet(mut stage, mut v, name)
+    s.edge(p, mut stage, mut v, name, e, new)
+    p
+}
+
+/// The edge that travels: the rim of a turning face, the ring of an iris, the line of a wipe. A page that is
+/// black to its edge would show no shape without it. It is not there at rest.
+priv fn Swap.edge(s: Swap, p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, name: str, e: f32, new: bool) {
+    let on = ui.clamp01(3.0 * std.f32.sin(3.1415927 * e))
+    let (dx, dy) = s.step()
+    match s.how {
+        How.Flip | How.Cube => p.faded(on).box(mut stage, mut v, "${name}_rim", ui.Rect.new(0.75, 0.75, 958.5, 538.5), BoxLook { rim: bloodshot.mix_color(BLACK, WHITE, 0.16), width: 1.5, radius: 0.0 })
+        How.Iris => if new {
+            let r = 1150.0 * e * e
+            let sk = bloodshot.Sketch.new()
+            for i in 0..6 {
+                let wide_ = 9.0 - 1.5 * i.to_f32()
+                sk.arc(bloodshot.ArcSpec { center: pt(s.x, s.y), radius: std.num.max<f32>(r - wide_ * 0.5, 0.1) }, ui.canvas.StrokeStyle { width: wide_, ink: bloodshot.with_alpha(AMBER, on * (if i == 5 { 0.8 } else { 0.05 })) })
+            }
+            paint(mut v, "${name}_ring", sk)
+        }
+        How.Wipe => if new {
+            let (x, y) = (if dx < 0.0 { 960.0 * (1.0 - e) + 0.6 } else { 960.0 * e - 0.6 }, if dy < 0.0 { 540.0 * (1.0 - e) + 0.6 } else { 540.0 * e - 0.6 })
+            let ends = if dx != 0.0 { [pt(x, 0.0), pt(x, 540.0)] } else { [pt(0.0, y), pt(960.0, y)] }
+            p.faded(on).line(mut v, "${name}_line", ends, LineLook { ink: QUIET, width: 1.2 })
+        }
+        _ => {}
+    }
+}
+
+/// The page's corners, in pixels, turned by `a` about its middle line: `deep` behind it lies the axis (the
+/// middle of a cube), and `back` is how far all of it moves away.
+priv fn Swap.turned(s: Swap, a: f32, deep: f32, back: f32) -> [ui.canvas.Pt; 4] {
+    let (dx, dy) = s.step()
+    let (c, n) = (std.f32.cos(a), std.f32.sin(a))
+    let out: [ui.canvas.Pt; 4] = [pt(0.0, 0.0); 4]
+    let from: [(f32, f32); 4] = [(-480.0, -270.0), (480.0, -270.0), (480.0, 270.0), (-480.0, 270.0)]
+    for i in 0..4 {
+        let (x, y) = from[i]
+        // Along the way it travels, and across it.
+        let k = x * dx + y * dy
+        let go = k * c + deep * n
+        let z = deep - deep * c + k * n + back
+        let m = lens(z)
+        let (qx, qy) = if dx != 0.0 { (go * dx, y) } else { (x, go * dy) }
+        out[i] = pt((480.0 + qx * m) * 2.0, (270.0 + qy * m) * 2.0)
+    }
+    out
+}
+
+/// How white a `Flash` change is at `t`, 0 to 1. Words that stay above the change should fade by as much.
+pub fn Swap.glare(s: Swap, t: u64) -> f32 {
+    let u = bloodshot.ramp(t, s.at, bloodshot.ms(s.ms))
+    if s.how != How.Flash || u <= 0.0 || u >= 1.0 { return 0.0 }
+    if u < 0.3 { soft(u / 0.3) } else { std.f32.pow(1.0 - (u - 0.3) / 0.7, 2.6) }
+}
+
+/// The white of a `Flash` change. Draw it after both sections.
+pub fn Swap.flash(s: Swap, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let a = s.glare(t)
+    if a <= 0.0 { return }
+    let p = on_top(mut stage, v)
+    p.box(mut stage, mut v, "swap_flash", ui.Rect.new(0.0, 0.0, 960.0, 540.0), BoxLook { fill: bloodshot.with_alpha(PAPER, a), width: 0.0, radius: 0.0 })
+    stage.layer_end(v)
+}
+
+test "explain: a swap shows one whole section before it and the other after it" {
+    let s = Swap { at: bloodshot.ms(1000), how: How.Cube }
+    assert s.done() == bloodshot.ms(1700)
+    let flat = s.turned(0.0, 480.0, 0.0)
+    assert flat[0].x.abs() < 0.01 && (flat[2].x - 1920.0).abs() < 0.01 && (flat[2].y - 1080.0).abs() < 0.01
+    // The two faces of a cube share an edge all the way.
+    for i in 1..8 {
+        let a = i.to_f32() / 8.0 * 1.5707964
+        let (one, two) = (s.turned(a, 480.0, 0.0), s.turned(a - 1.5707964, 480.0, 0.0))
+        assert (one[1].x - two[0].x).abs() < 0.5 && (one[1].y - two[0].y).abs() < 0.5
+    }
+}
+
+test "explain: trembling is smooth and stays in bounds" {
+    for i in 0..500 {
+        let x = i.to_f32() * 0.05
+        assert tremble(x, 3u32).abs() <= 1.0 && (tremble(x, 3u32) - tremble(x + 0.01, 3u32)).abs() < 0.12
+    }
+}

@@ -1,0 +1,138 @@
+/// Pages with depth and light: the orb, the effects, forms, solids, and a dive.
+namespace bloodshot.showroom
+
+pub const ORDER: explain.Packet = explain.Packet { at: 900_000_000 }
+pub const ZAP: explain.Bolt = explain.Bolt { at: 4_000_000_000 }
+/// The tape runs back from the blast's end to just before the bolt.
+pub const BOOM: u64 = 5_400_000_000
+pub const TAPE: u64 = 8_600_000_000
+
+pub fn orb(p0: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, real: u64) {
+    let t = explain.backwards(real, TAPE, TAPE, ms(3600))
+    // After the tape the story goes another way: no bolt, no blast.
+    let again = real >= TAPE + ms(1400)
+    let wild = !again && t >= ZAP.at && t < BOOM + ms(1500)
+    let p = if wild { explain.shaken(mut stage, v, t, [explain.Jolt { at: ZAP.lands(), x: 1.0, y: 0.0, power: 0.5 }, explain.Jolt { at: BOOM + ms(120), x: 0.4, y: 1.0, power: 1.0 }]) } else { p0 }
+    let (client, log) = (ui.Rect.new(110.0, 236.0, 150.0, 58.0), ui.Rect.new(750.0, 236.0, 130.0, 58.0))
+    p.card(mut stage, mut v, "orb_client", explain.Card { rect: client, title: "client", note: "" })
+    p.card(mut stage, mut v, "orb_log", explain.Card { rect: log, title: "log" })
+    let agent = explain.Orb { x: 620.0, y: 265.0 }
+    let ask = explain.wire(explain.body(client), agent.body())
+    let keep = explain.wire(agent.body(), explain.body(log))
+    let gone = if again { 0.0 } else { explain.show(t, BOOM + ms(120), 200) }
+    p.snapped(mut v, "orb_ask", ask, gone)
+    p.snapped(mut v, "orb_keep", keep, gone)
+    p.packet(mut stage, mut v, "orb_p", t, ask, ORDER, "order")
+    if again { p.packet(mut stage, mut v, "orb_q", real, ask, explain.Packet { at: TAPE + ms(1700), ink: explain.GREEN }, "retry") }
+    if !again { p.bolt(mut stage, mut v, "orb_zap", t, explain.body(client).aimed(0.0, -10.0), agent.body().aimed(0.0, -20.0), explain.Bolt { ink: explain.RED, ..ZAP }) }
+    let hurt = if again { 0.0 } else { explain.glide(t, ZAP.lands(), 900) }
+    p.orb(mut stage, mut v, "orb", t, explain.Orb { hurt, turn: 1.6 * explain.glide(t, ms(2700), 1100), pulse: explain.hit(t, ms(2700)) + 0.4 * explain.hit(t, ORDER.lands()), burst: if again { -1.0 } else { explain.since(t, BOOM) }, ..agent })
+    if !again { p.crackle(mut v, "orb_c", t, explain.round_of(620.0, 265.0, 76.0), explain.during(t, ms(4500), BOOM - ms(100)), explain.RED) }
+    if wild { explain.close(mut stage, v) }
+    // What bends the finished picture comes last, in a layer of its own.
+    if real >= BOOM && !again {
+        let glass = explain.on_top(mut stage, v)
+        glass.wave(mut stage, 620.0, 265.0, explain.since(t, BOOM))
+        glass.rewind(mut stage, real, TAPE)
+        explain.close(mut stage, v)
+    }
+}
+
+pub fn effects(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    // A shield takes two attacks.
+    p.card(mut stage, mut v, "fx_db", explain.Card { rect: ui.Rect.new(650.0, 160.0, 120.0, 50.0), title: "orders" })
+    let bad = ui.Rect.new(310.0, 160.0, 130.0, 50.0)
+    let guard = explain.Shield { x: 710.0, y: 185.0, r: 95.0, up: explain.glide(t, ms(500), 800) }
+    let wire = explain.wire(explain.body(bad), guard.body())
+    p.card(mut stage, mut v, "fx_bad", explain.Card { rect: bad, title: "attacker", ink: explain.RED })
+    p.line(mut v, "fx_wire", wire)
+    p.packet(mut stage, mut v, "fx_a1", t, wire, explain.Packet { at: ms(1300), ink: explain.RED })
+    p.bolt(mut stage, mut v, "fx_a2", t, explain.body(bad).aimed(0.0, -8.0), guard.body().aimed(0.0, -20.0), explain.Bolt { at: ms(3600), ink: explain.RED, seed: 4 })
+    p.shield(mut stage, t, guard)
+    // A card is read, goes wrong, and burns; another is charged. The arc between them
+    // dies when the first one burns.
+    let old = ui.Rect.new(140.0, 350.0, 170.0, 74.0)
+    let fire = explain.since(t, ms(5200))
+    if fire < 1.1 { p.faded(1.0 - explain.soft((fire - 0.85) / 0.25)).card(mut stage, mut v, "fx_old", explain.Card { rect: old, title: "old api", note: "deprecated" }) }
+    let (at, down) = explain.scan_at(t, ms(1200))
+    p.scan(mut stage, old, at, down, explain.during(t, ms(1200), ms(2900)))
+    p.glitch(mut stage, t, ms(4000), old)
+    p.glitch(mut stage, t, ms(4600), old, 1.4)
+    p.burn(mut stage, old, fire)
+    let hot = ui.Rect.new(650.0, 350.0, 170.0, 74.0)
+    p.card(mut stage, mut v, "fx_hot", explain.Card { rect: hot, title: "retry storm" })
+    p.crackle(mut v, "fx_arc", t, explain.rim_of(hot), explain.glide(t, ms(2200), 2500) * (1.0 - explain.glide(t, ms(6700), 500)), explain.AMBER)
+    p.bolt(mut stage, mut v, "fx_hum", t, explain.body(old), explain.body(hot), explain.Bolt { hum: explain.during(t, ms(2600), ms(5200)), ink: explain.AMBER, seed: 9 })
+}
+
+pub fn Parts.forms(o: Parts, p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let s = bloodshot.secs(t)
+    let morph = explain.track(t, 0.0, [(ms(1400), 1.0), (ms(3700), 2.0), (ms(6000), 3.0)], 1200)
+    let writer = ui.Rect.new(70.0, 150.0, 120.0, 50.0)
+    let main = explain.Stand { x: 400.0, y: 175.0, morph, turn: explain.Turn { yaw: 0.35 * s, pitch: 0.42 + 0.35 * explain.glide(t, ms(6000), 1200) } }
+    p.card(mut stage, mut v, "fm_card", explain.Card { rect: writer, title: "writer" })
+    // The wire holds on to the dots while they turn and change shape.
+    let wire = explain.wire(explain.body(writer), o.morph.body(main))
+    p.line(mut v, "fm_wire", wire)
+    p.packet(mut stage, mut v, "fm_put", t, wire, explain.Packet { at: ms(2600), ink: explain.GREEN })
+    p.form(mut stage, mut v, "fm_main", t, o.morph, main)
+    p.form(mut stage, mut v, "fm_helix", t, o.helix, explain.Stand { x: 690.0, y: 185.0, ink: explain.BLUE, solid: 0.0, turn: explain.Turn { yaw: 0.8 * s, pitch: 0.12, roll: 0.25 } })
+    p.form(mut stage, mut v, "fm_drum", t, o.drum, explain.Stand { x: 250.0, y: 385.0, ink: explain.GREEN, turn: explain.Turn { yaw: 0.4 * s, pitch: 0.4 } })
+    p.form(mut stage, mut v, "fm_knot", t, o.knot, explain.Stand { x: 570.0, y: 390.0, ink: explain.RED, turn: explain.Turn { yaw: 0.4 * s, pitch: 1.0 }, shatter: explain.glide(t, ms(7200), 1200) })
+    let names = ["sphere, crate, lattice, torus", "helix", "drum", "knot, shattered"]
+    let at = [pt(400.0, 282.0), pt(690.0, 282.0), pt(250.0, 462.0), pt(570.0, 462.0)]
+    for i in 0..4 { let _ = p.text(mut stage, mut v, "fm_t$i", names[i], at[i].x, at[i].y, 11.0, explain.QUIET, explain.Align.Center) }
+}
+
+pub fn Parts.solids(o: Parts, p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let s = bloodshot.secs(t)
+    let (ask, save) = (explain.Packet { at: ms(1400) }, explain.Packet { at: ms(2700), ink: explain.GREEN })
+    let lap = explain.Solid { x: 175.0, y: 235.0, size: 62.0, turn: explain.Turn { yaw: 0.5 + 0.12 * std.f32.sin(0.8 * s), pitch: 0.4 } }
+    let srv = explain.Solid { x: 480.0, y: 230.0, size: 76.0, ink: .Some(explain.APP_FILL), pulse: 0.5 * explain.hit(t, ask.lands()), apart: 0.5 * explain.glide(t, ms(4300), 700) * (1.0 - explain.glide(t, ms(6200), 700)), turn: explain.Turn { yaw: -0.45 + 0.5 * explain.glide(t, ms(4300), 2600), pitch: 0.36 } }
+    let db = explain.Solid { x: 785.0, y: 230.0, size: 66.0, ink: .Some(explain.DOMAIN_INK), pulse: 0.5 * explain.hit(t, save.lands()), turn: explain.Turn { yaw: 0.35 * s, pitch: 0.4 } }
+    let hub = o.server.body(srv)
+    let (one, two) = (explain.wire(o.laptop.body(lap), hub), explain.wire(hub, o.store.body(db)))
+    p.line(mut v, "sd_w1", one)
+    p.line(mut v, "sd_w2", two)
+    p.packet(mut stage, mut v, "sd_ask", t, one, ask)
+    p.packet(mut stage, mut v, "sd_save", t, two, save)
+    p.solid(mut stage, mut v, "sd_lap", o.laptop, lap)
+    p.solid(mut stage, mut v, "sd_srv", o.server, srv)
+    p.solid(mut stage, mut v, "sd_db", o.store, db)
+    p.solid(mut stage, mut v, "sd_gear", o.gear, explain.Solid { x: 200.0, y: 410.0, size: 40.0, turn: explain.Turn { yaw: -0.5, pitch: 0.2, roll: 0.8 * s } })
+    p.solid(mut stage, mut v, "sd_coin", o.coin, explain.Solid { x: 390.0, y: 410.0, size: 36.0, turn: explain.Turn { yaw: 1.6 * s, pitch: 0.12 } })
+    p.solid(mut stage, mut v, "sd_dice", o.dice, explain.Solid { x: 580.0, y: 410.0, size: 38.0, ink: .Some(explain.BLUE), hurt: explain.during(t, ms(5200), ms(6800)), turn: explain.Turn { yaw: 0.7 * s, pitch: 0.42 } })
+    p.solid(mut stage, mut v, "sd_cloud", o.cloud, explain.Solid { x: 770.0, y: 408.0, size: 38.0, turn: explain.Turn { yaw: -0.4 + 0.3 * std.f32.sin(0.7 * s), pitch: 0.25 } })
+    let names = ["browser", "service", "store"]
+    let xs: [f32; 3] = [175.0, 480.0, 785.0]
+    for i in 0..3 { let _ = p.text(mut stage, mut v, "sd_t$i", names[i], xs[i], 335.0, 12.0, explain.PAPER, explain.Align.Center) }
+}
+
+/// The world outside, and a room with a form and a solid in it. The camera draws its own layers.
+pub fn Parts.dive(o: Parts, p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let w = o.visit
+    let flat = t < ms(1500) || t >= ms(8800)
+    let out = if flat { p } else { o.camera.open(mut stage, v, t, w.outside(t)) }
+    let (web, cache) = (ui.Rect.new(100.0, 220.0, 140.0, 60.0), ui.Rect.new(360.0, 187.0, 240.0, 126.0))
+    let wire = explain.wire(explain.body(web), explain.body(cache))
+    out.card(mut stage, mut v, "dv_web", explain.Card { rect: web, title: "browser" })
+    out.line(mut v, "dv_wire", wire)
+    out.packet(mut stage, mut v, "dv_ask", t, wire, explain.Packet { at: ms(700) })
+    if !flat { explain.close(mut stage, v) }
+    let skin = if flat { p } else { o.camera.open(mut stage, v, t, w.layer(t)) }
+    skin.box(mut stage, mut v, "dv_box", cache, explain.BoxLook { fill: explain.DOMAIN_FILL, radius: 9.0 })
+    let _ = skin.text(mut stage, mut v, "dv_name", "cache", 376.0, 206.0, 14.0, explain.PAPER)
+    if flat { return }
+    explain.close(mut stage, v)
+    let near = o.room.open(o.camera, mut stage, v, t, w.room(t))
+    let s = bloodshot.secs(t)
+    near.walls(mut stage, mut v, "dv_room", explain.DOMAIN_ROOM, 1)
+    let rack = explain.Solid { x: 330.0, y: 262.0, size: 84.0, ink: .Some(explain.APP_FILL), turn: explain.Turn { yaw: -0.5 + 0.1 * s, pitch: 0.36 } }
+    let dots = explain.Stand { x: 650.0, y: 262.0, ink: explain.GREEN, solid: 0.0, morph: explain.glide(t, w.arrived() + ms(1300), 1100), turn: explain.Turn { yaw: -0.5 + 0.25 * s, pitch: 0.36 } }
+    let hop = explain.wire(o.server.body(rack), o.cache.body(dots))
+    near.line(mut v, "dv_hop", hop)
+    near.packet(mut stage, mut v, "dv_put", t, hop, explain.Packet { at: w.arrived() + ms(500), ink: explain.GREEN })
+    near.solid(mut stage, mut v, "dv_srv", o.server, rack)
+    near.form(mut stage, mut v, "dv_form", t, o.cache, dots)
+    explain.close(mut stage, v)
+}

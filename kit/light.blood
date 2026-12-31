@@ -1,0 +1,380 @@
+/// The light a packet casts. It lights the box it leaves around the point where the wire leaves it,
+/// rides along the borders it passes, and floods into the box it reaches from the point of contact,
+/// whose whole rim flashes at that instant.
+/// Boxes and packets find each other: `Pen.box` and `Pen.packet` leave a record on the stage, so a
+/// film draws them in any order, in different layers, and wires nothing up. The curves and sizes are
+/// psychopomp's (`packet_lights` and `card_light`), whose pixels are half points here.
+namespace explain
+
+/// How far a wire may stop short of a box, or run into it, and still touch it.
+pub const REACH: f32 = 8.0
+/// Radius of the light that rides on the dot.
+priv const RIDE: f32 = 56.0
+priv const EMBER: u64 = 2200
+priv const FLOOD: u64 = 1200
+priv const LANDING: u64 = 720
+priv const FLASH: u64 = 800
+
+/// One light, in page points. A pool enters a box's fill and rim; a flash lifts the whole rim of the
+/// box it touches toward white; any other light falls on the rims near it.
+@derive(Copy)
+pub struct Lamp {
+    pub at: ui.canvas.Pt
+    pub radius: f32
+    pub power: f32
+    pub ink: ui.Color
+    pub pool: bool = false
+    pub flash: bool = false
+}
+
+/// How bright a light is `d` away: 1 at its center.
+pub fn Lamp.falloff(l: Lamp, d: f32) -> f32 {
+    let r = d / std.num.max<f32>(l.radius, 0.01)
+    if l.flash { return 1.0 }
+    if l.pool { return std.f32.exp(-2.0 * r * r) }
+    if r < 0.3 { 1.0 - 0.35 * r / 0.3 } else if r < 0.7 { 0.65 - 0.49 * (r - 0.3) / 0.4 } else if r < 1.0 { 0.16 * (1.0 - r) / 0.3 } else { 0.0 }
+}
+
+/// 0 to 1 over `dur` ms from `at`, and -1 outside.
+priv fn phase(t: u64, at: u64, dur: u64) -> f32 {
+    if t < at || t >= at + bloodshot.ms(dur) { -1.0 } else { bloodshot.ramp(t, at, bloodshot.ms(dur)) }
+}
+
+/// The lights packet `k` casts at `t`, on a wire through local points `pts`.
+pub fn Packet.lamps(k: Packet, t: u64, pts: [ui.canvas.Pt]) -> Vec<Lamp> {
+    let out: Vec<Lamp> = []
+    let land = k.lands()
+    let (a, b) = (pts[0], pts[pts.len - 1])
+    // What rides on the dot: it gathers, flies, and goes out as the dot is absorbed.
+    if t >= k.at && t < land + bloodshot.ms(LANDING) {
+        let g = 1.0 - bloodshot.ramp(t, k.at, bloodshot.ms(GATHER))
+        let q = 1.0 - bloodshot.ramp(t, land, bloodshot.ms(LANDING))
+        let power = std.f32.pow(1.0 - g * g * g, 1.5) * q * q
+        out.push(Lamp { at: along(pts, k.travel(t)), radius: RIDE, power, ink: k.ink })
+    }
+    // An ember where it left, seeping outward as it cools.
+    let e = phase(t, k.at, EMBER)
+    if e >= 0.0 {
+        let power = 0.6 * std.num.min<f32>(e / 0.04, 1.0) * std.f32.pow(1.0 - e, 0.9)
+        out.push(Lamp { at: a, radius: (0.1 + 0.7 * std.f32.sqrt(e)) * 147.0, power, ink: k.ink, pool: true })
+    }
+    // A flood where it arrived, spreading fast and then fading.
+    let f = phase(t, land, FLOOD)
+    if f >= 0.0 {
+        let left = (1.0 - f) * (1.0 - f)
+        let width = 0.07 + 0.6 * std.f32.sqrt(1.0 - left * left)
+        let fade = std.f32.exp(-0.9 * f) * (1.0 - soft((f - 0.65) / 0.35))
+        let power = 1.4 * soft(f / 0.07) * std.f32.sqrt(0.12 / (0.12 + width)) * fade
+        out.push(Lamp { at: b, radius: width * 210.0, power, ink: k.ink, pool: true })
+    }
+    // The rim it struck flashes: full at once, half gone in a sixth of a second.
+    let h = phase(t, land, FLASH)
+    if k.flash && h >= 0.0 {
+        let left = 1.0 - h
+        out.push(Lamp { at: b, radius: REACH + 1.0, power: left * left * left, ink: k.ink, flash: true })
+    }
+    out
+}
+
+/// The point where a wire that ends at `p` touches box `r`: on its edge. `None` if it does not touch.
+pub fn contact(r: ui.Rect, p: ui.canvas.Pt, reach: f32 = REACH) -> Option<ui.canvas.Pt> {
+    let q = pt(std.num.clamp<f32>(p.x, r.x, r.x + r.w), std.num.clamp<f32>(p.y, r.y, r.y + r.h))
+    if ui.canvas.Pt.dist(p, q) > reach { return .None }
+    let (l, u) = (q.x - r.x, q.y - r.y)
+    let (e, d) = (r.w - l, r.h - u)
+    let near = std.num.min<f32>(std.num.min<f32>(l, e), std.num.min<f32>(u, d))
+    if near > reach { return .None }
+    .Some(if near == l { pt(r.x, q.y) } else if near == e { pt(r.x + r.w, q.y) } else if near == u { pt(q.x, r.y) } else { pt(q.x, r.y + r.h) })
+}
+
+/// A box as light finds it, in page points.
+@derive(Copy)
+priv struct Pane {
+    rect: ui.Rect
+    radius: f32
+    width: f32
+    scale: f32
+    drawn: f32
+    alpha: f32
+    rim: ui.Color
+    /// How much stronger a pool is on this fill: the same light shows less on a color than on black.
+    gain: f32
+    dashed: bool
+}
+
+// Records are glow quads with an empty clip, which the engine never shows: a typed list that lives
+// for one frame and is reached from every piece that draws. The top half of `flags` says which kind:
+// the engine reads it only with bit 5 set. (Bits 8 to 15 are draw order: leave them alone.)
+pub const IS_PANE: u32 = 65536u32
+pub const IS_LAMP: u32 = 131072u32
+pub const IS_POOL: u32 = 262144u32
+pub const IS_FLASH: u32 = 524288u32
+pub const IS_DASHED: u32 = 1048576u32
+pub const IS_STRIKE: u32 = 2097152u32
+
+pub fn note(mut stage: bloodshot.Stage, rect: ui.Rect, ink: ui.Color, flags: u32, a: [f32; 4], b: [f32; 4]) {
+    let q = ui.engine.quad(rect, ui.Rect.new(-9.0, -9.0, 0.0, 0.0), ui.engine.QUAD_GLOW, flags, 0.0, 0.0, bloodshot.with_alpha(ink, 1.0), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
+    stage.light(ui.engine.QuadInst { radii: half(a), border: half(b), ..q })
+}
+
+pub fn half(v: [f32; 4]) -> simd<f16, 4> {
+    std.simd.f16x4.from_array([v[0].to_f16(), v[1].to_f16(), v[2].to_f16(), v[3].to_f16()])
+}
+
+pub fn unhalf(v: simd<f16, 4>) -> [f32; 4] {
+    let a = std.simd.f16x4.to_array(v)
+    [a[0].to_f32(), a[1].to_f32(), a[2].to_f32(), a[3].to_f32()]
+}
+
+pub fn ink_of(q: ui.engine.QuadInst) -> ui.Color {
+    let c = unhalf(q.fill)
+    ui.Color { r: c[0], g: c[1], b: c[2], a: 1.0 }
+}
+
+/// Called by `Pen.box` for every box with a rim: lights it with the packets already drawn, and leaves
+/// a record for those that follow.
+pub fn Pen.catch_light(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, r: ui.Rect, look: BoxLook) {
+    let at = std.simd.f32x4.from_array([r.x, r.y, r.w, r.h])
+    let n: u64 = 0
+    for i in 0..stage.lights.len() {
+        let q = stage.lights[i]
+        if (q.flags & IS_PANE) == 0u32 || unhalf(q.radii)[3] != p.depth { continue }
+        // A second box on the same rect, such as a highlight, is the same box.
+        if std.simd.f32x4.to_array(q.rect) == std.simd.f32x4.to_array(at) { return }
+        n += 1
+    }
+    // A box without a fill has nothing to light but its rim.
+    let gain = if look.fill.a <= 0.0 { 0.0 } else { 1.0 + 8.0 * look.fill.a * (0.21 * look.fill.r + 0.72 * look.fill.g + 0.07 * look.fill.b) }
+    let pane = Pane { rect: r, radius: look.radius * p.scale, width: look.width * p.scale, scale: p.scale, drawn: look.drawn, alpha: p.alpha, rim: look.rim, gain, dashed: look.dashed }
+    let seen = stage.lights.len()
+    let lamp: u64 = 0
+    for i in 0..seen {
+        let q = stage.lights[i]
+        if (q.flags & IS_LAMP) == 0u32 { continue }
+        let a = unhalf(q.radii)
+        if a[3] == p.depth {
+            let c = std.simd.f32x4.to_array(q.rect)
+            let l = Lamp { at: pt(c[0] + c[2] * 0.5, c[1] + c[3] * 0.5), radius: a[0], power: a[1], ink: ink_of(q), pool: (q.flags & IS_POOL) != 0u32, flash: (q.flags & IS_FLASH) != 0u32 }
+            pane.lit(mut stage, mut v, "lit_${p.depth}_${n}_a$lamp", l, std.num.min<f32>(a[2] / p.group, 1.0))
+        }
+        lamp += 1
+    }
+    let flags = IS_PANE | (if look.dashed { IS_DASHED } else { 0u32 })
+    note(mut stage, r, look.rim, flags, [pane.radius, pane.width, p.scale, p.depth], [look.drawn, p.alpha, p.group, gain])
+}
+
+/// Called by `Pen.packet`: lights the boxes already drawn, and leaves records for those that follow.
+pub fn Pen.cast_light(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, lamps: Vec<Lamp>) {
+    let seen = stage.lights.len()
+    for k in 0..lamps.len() {
+        let l = Lamp { at: p.point(lamps[k].at.x, lamps[k].at.y), radius: lamps[k].radius * p.scale, power: lamps[k].power * p.alpha, ..lamps[k] }
+        let n: u64 = 0
+        for i in 0..seen {
+            let q = stage.lights[i]
+            if (q.flags & IS_PANE) == 0u32 { continue }
+            let (a, b) = (unhalf(q.radii), unhalf(q.border))
+            if a[3] != p.depth { continue }
+            let c = std.simd.f32x4.to_array(q.rect)
+            let pane = Pane {
+                rect: ui.Rect.new(c[0], c[1], c[2], c[3]), radius: a[0], width: a[1], scale: a[2], drawn: b[0], alpha: b[1], rim: ink_of(q)
+                gain: b[3], dashed: (q.flags & IS_DASHED) != 0u32
+            }
+            pane.lit(mut stage, mut v, "${key}_lit${k}_$n", l, std.num.min<f32>(b[2] / p.group, 1.0))
+            n += 1
+        }
+        note(mut stage, ui.Rect.new(l.at.x - l.radius, l.at.y - l.radius, l.radius * 2.0, l.radius * 2.0), l.ink, IS_LAMP | (if l.pool { IS_POOL } else if l.flash { IS_FLASH } else { 0u32 }), [l.radius, l.power, p.group, p.depth], [0.0; 4])
+    }
+}
+
+/// `c` with all of `light` added.
+priv fn lit_by(c: ui.Color, light: ui.Color) -> ui.Color {
+    ui.Color { r: ui.clamp01(c.r + light.r), g: ui.clamp01(c.g + light.g), b: ui.clamp01(c.b + light.b), a: 1.0 }
+}
+
+/// Draws light `l` on the box: its rim near the light, for a pool its fill as well, and for a flash its
+/// whole rim.
+priv fn Pane.lit(b: Pane, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, l: Lamp, group: f32) {
+    let r = b.rect
+    let power = l.power * b.alpha * group
+    let x = std.num.clamp<f32>(l.at.x, r.x, r.x + r.w)
+    let y = std.num.clamp<f32>(l.at.y, r.y, r.y + r.h)
+    let away = ui.canvas.Pt.dist(l.at, pt(x, y))
+    if power <= 0.01 || away >= l.radius { return }
+    let at = l.at
+    if l.flash {
+        if contact(r, l.at, REACH * b.scale) is .None { return }
+        if b.drawn >= 1.0 { b.shine(mut v, "${key}g", power) }
+    }
+    if l.pool {
+        if contact(r, l.at, REACH * b.scale) is .Some(c) { at = c } else if away == 0.0 {
+            // A wire that ends deep inside a box is in a room, not at its door.
+            return
+        }
+        if b.gain > 0.0 { b.fill_light(mut stage, l, at, power * 0.12 * b.gain) }
+    }
+    // Added to the rim's own color, as light is: `rim + ink * w`.
+    // A flash is white and even, so the tone stays where the packet struck.
+    let hot = if l.flash { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { lit_by(b.rim, l.ink) }
+    let most = if l.flash { 0.35 } else if l.pool { 0.4 } else { 0.6 }
+    let near = Lamp { at, ..l }
+    let line = outline(ui.Rect.new(r.x + b.width * 0.5, r.y + b.width * 0.5, r.w - b.width, r.h - b.width), b.radius)
+    let total = length(line)
+    let count = std.num.max<u64>((total / b.scale / (if b.dashed { 9.0 } else { 4.0 })).to_u64(), 1)
+    // An even light needs no steps on a solid rim.
+    if l.flash && !b.dashed { count = 1 }
+    let part = if b.dashed { 5.5 / 9.0 } else { 1.0 }
+    let sk = bloodshot.Sketch.new()
+    let sheet: u64 = 0
+    let from: f32 = 0.0
+    for i in 1..line.len() {
+        // Cut each side of the outline at the shared steps, so a dash stays a dash around a corner.
+        let (p0, p1) = (line[i - 1], line[i])
+        let side = ui.canvas.Pt.dist(p0, p1)
+        if side <= 0.0001 { continue }
+        let k = (from / total * count.to_f32()).to_u64()
+        while k < count {
+            let s0 = std.num.max<f32>(k.to_f32() / count.to_f32() * total, from)
+            let s1 = std.num.min<f32>((k.to_f32() + part) / count.to_f32() * total, std.num.min<f32>(from + side, b.drawn * total))
+            k += 1
+            if s0 >= from + side { break }
+            if s1 <= s0 || s0 / total >= b.drawn { continue }
+            let (u0, u1) = ((s0 - from) / side, (s1 - from) / side)
+            let c0 = pt(p0.x + (p1.x - p0.x) * u0, p0.y + (p1.y - p0.y) * u0)
+            let c1 = pt(p0.x + (p1.x - p0.x) * u1, p0.y + (p1.y - p0.y) * u1)
+            let w = power * near.falloff(ui.canvas.Pt.dist(at, pt((c0.x + c1.x) * 0.5, (c0.y + c1.y) * 0.5))) * most
+            if w <= 0.004 { continue }
+            if sk.n >= STROKES {
+                paint(mut v, "$key$sheet", sk)
+                sk = bloodshot.Sketch.new()
+                sheet += 1
+            }
+            sk.line(c0, c1, ui.canvas.StrokeStyle { width: b.width, ink: bloodshot.with_alpha(hot, w) })
+        }
+        from += side
+    }
+    paint(mut v, "$key$sheet", sk)
+}
+
+/// The glow of a box that is singled out (`BoxLook.glow`).
+pub fn Pen.shine(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, r: ui.Rect, look: BoxLook) {
+    let b = Pane { rect: r, radius: look.radius * p.scale, width: look.width * p.scale, scale: p.scale, drawn: 1.0, alpha: 1.0, rim: look.rim, gain: 1.0, dashed: look.dashed }
+    b.shine(mut v, key, 2.4 * look.glow * p.alpha)
+}
+
+/// The faint glow a flash throws off the rim, in the rim's own color.
+priv fn Pane.shine(b: Pane, mut v: ui.View<bloodshot.PreviewMsg>, key: str, power: f32) {
+    let h = b.width * 0.5
+    let r = ui.Rect.new(b.rect.x + h, b.rect.y + h, b.rect.w - b.width, b.rect.h - b.width)
+    let k = std.num.min<f32>(b.radius, std.num.min<f32>(r.w, r.h) * 0.5)
+    let (x0, y0, x1, y1) = (r.x + k, r.y + k, r.x + r.w - k, r.y + r.h - k)
+    let turn: f32 = 1.5707964
+    let most = 0.15 * power * (if b.dashed { 0.6 } else { 1.0 })
+    let sk = bloodshot.Sketch.new()
+    let under: f32 = 0.0
+    for i in 0..10 {
+        // From five points out, inward: each step adds what brings the stack to its falloff there.
+        let d = (9.0 - i.to_f32()) * 0.5
+        let a = most * std.f32.exp(-d / 1.5)
+        let st = ui.canvas.StrokeStyle { width: b.width + 2.0 * d * b.scale, ink: bloodshot.with_alpha(b.rim, 1.0 - (1.0 - a) / (1.0 - under)) }
+        under = a
+        sk.line(pt(x0, r.y), pt(x1, r.y), st)
+        sk.line(pt(r.x + r.w, y0), pt(r.x + r.w, y1), st)
+        sk.line(pt(x1, r.y + r.h), pt(x0, r.y + r.h), st)
+        sk.line(pt(r.x, y1), pt(r.x, y0), st)
+        if k > 0.01 {
+            sk.arc(bloodshot.ArcSpec { center: pt(x1, y0), radius: k, start_rad: -turn, end_rad: 0.0 }, st)
+            sk.arc(bloodshot.ArcSpec { center: pt(x1, y1), radius: k, start_rad: 0.0, end_rad: turn }, st)
+            sk.arc(bloodshot.ArcSpec { center: pt(x0, y1), radius: k, start_rad: turn, end_rad: turn * 2.0 }, st)
+            sk.arc(bloodshot.ArcSpec { center: pt(x0, y0), radius: k, start_rad: turn * 2.0, end_rad: turn * 3.0 }, st)
+        }
+    }
+    paint(mut v, key, sk)
+}
+
+priv fn pour(mut stage: bloodshot.Stage, g: ui.engine.QuadInst, clip: ui.Rect) {
+    if clip.w <= 0.0 || clip.h <= 0.0 { return }
+    stage.light(ui.engine.QuadInst { clip: std.simd.f32x4.from_array([clip.x, clip.y, clip.w, clip.h]), ..g })
+}
+
+/// A pool of light in the fill, kept inside the rim. The engine paints a box that comes after a line in
+/// a later band than the stage's lights, so this asks for the last band; it also falls on the box's
+/// words, at about a tenth of its color. Clips are rectangles, so round corners are cut in
+/// rows of a point.
+priv fn Pane.fill_light(b: Pane, mut stage: bloodshot.Stage, l: Lamp, at: ui.canvas.Pt, power: f32) {
+    let r = ui.Rect.new(b.rect.x + b.width, b.rect.y + b.width, b.rect.w - b.width * 2.0, b.rect.h - b.width * 2.0)
+    let round = std.num.max<f32>(std.num.min<f32>(b.radius - b.width, std.num.min<f32>(r.w, r.h) * 0.5), 0.0)
+    let ink = bloodshot.with_alpha(l.ink, power)
+    let rows = std.num.min<u64>(std.f32.ceil(round).to_u64(), 16)
+    let h = if rows > 0 { round / rows.to_f32() } else { 0.0 }
+    // exp(-2 r^2) of the radius is a sigma of a quarter over twice the radius.
+    let g = ui.engine.glow_quad(at.x, at.y, l.radius * 2.0, l.radius * 2.0, ui.Rect.zero(), ui.engine.QUAD_DRAW_BAND_MASK, ink, 0.25, 1.0)
+    pour(mut stage, g, ui.Rect.new(r.x, r.y + round, r.w, r.h - round * 2.0))
+    for i in 0..rows {
+        let up = round - (i.to_f32() + 0.5) * h
+        let cut = round - std.f32.sqrt(std.num.max<f32>(round * round - up * up, 0.0))
+        pour(mut stage, g, ui.Rect.new(r.x + cut, r.y + i.to_f32() * h, r.w - cut * 2.0, h))
+        pour(mut stage, g, ui.Rect.new(r.x + cut, r.y + r.h - (i.to_f32() + 1.0) * h, r.w - cut * 2.0, h))
+    }
+}
+
+test "explain: a wire touches a box on its edge, and not from afar or from deep inside" {
+    let r = ui.Rect.new(100.0, 100.0, 80.0, 40.0)
+    let far = pt(-1.0, -1.0)
+    let left = contact(r, pt(96.0, 120.0)) ?? far
+    let right = contact(r, pt(182.0, 110.0)) ?? far
+    let top = contact(r, pt(130.0, 103.0)) ?? far
+    let low = contact(r, pt(150.0, 146.0)) ?? far
+    assert left.x == 100.0 && left.y == 120.0
+    assert right.x == 180.0 && right.y == 110.0
+    assert top.x == 130.0 && top.y == 100.0
+    assert low.x == 150.0 && low.y == 140.0
+    assert contact(r, pt(140.0, 120.0)) is .None && contact(r, pt(80.0, 120.0)) is .None
+}
+
+test "explain: a packet lights where it leaves, then where it lands, and nothing before its cause" {
+    let k = Packet { at: bloodshot.ms(1000), fly_ms: 600 }
+    let wire = [pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 50.0)]
+    assert k.lamps(bloodshot.ms(999), wire).len() == 0
+    let gone = k.lamps(bloodshot.ms(1400), wire)
+    assert gone.len() == 2 && gone[1].pool && gone[1].at.x == 0.0 && gone[1].power > 0.4
+    // Mid-flight, the light on the dot is where the dot is.
+    let mid = k.lamps(bloodshot.ms(1640), wire)[0]
+    assert !mid.pool && (mid.at.x - 75.0).abs() < 0.01 && mid.power == 1.0
+    // One frame before contact there is no flood; at contact it starts, at the wire's end.
+    assert k.lamps(k.lands() - 1, wire).len() == 2
+    let hit = k.lamps(k.lands() + bloodshot.ms(84), wire)
+    assert hit.len() == 4 && hit[2].at.x == 100.0 && hit[2].at.y == 50.0 && hit[2].power > 0.6
+    assert k.lamps(k.lands() + bloodshot.ms(FLOOD), wire).len() == 1
+    assert k.lamps(k.at + bloodshot.ms(4000), wire).len() == 0
+}
+
+test "explain: light is local, and the ember outlives the flight" {
+    let l = Lamp { at: pt(0.0, 0.0), radius: 50.0, power: 1.0, ink: BLUE }
+    assert l.falloff(0.0) == 1.0 && l.falloff(50.0) == 0.0 && (l.falloff(15.0) - 0.65).abs() < 0.001
+    let pool = Lamp { pool: true, ..l }
+    assert pool.falloff(50.0) < 0.14 && pool.falloff(100.0) < 0.001
+}
+
+test "explain: the rim flashes on landing only, fades in 0.8 s, and can be turned off" {
+    let k = Packet { at: bloodshot.ms(1000), fly_ms: 600 }
+    let wire = [pt(0.0, 20.0), pt(98.0, 20.0)]
+    // No flash anywhere until the packet lands: the box it leaves never gets one.
+    for i in 0..58 {
+        let l = k.lamps(k.at + bloodshot.ms(16 * i), wire)
+        for j in 0..l.len() { assert !l[j].flash }
+    }
+    let now = k.lamps(k.lands(), wire)
+    let f = now[now.len() - 1]
+    assert f.flash && f.power == 1.0 && f.falloff(500.0) == 1.0
+    // It is aimed at the box the wire ends on, not the one it starts from.
+    assert contact(ui.Rect.new(100.0, 0.0, 80.0, 40.0), f.at) is .Some(_)
+    assert contact(ui.Rect.new(-80.0, 0.0, 80.0, 40.0), f.at) is .None
+    let half = k.lamps(k.lands() + bloodshot.ms(400), wire)
+    assert half[half.len() - 1].flash && (half[half.len() - 1].power - 0.125).abs() < 0.001
+    let late = k.lamps(k.lands() + bloodshot.ms(FLASH), wire)
+    for j in 0..late.len() { assert !late[j].flash }
+    let quiet = Packet { flash: false, ..k }
+    let still = quiet.lamps(k.lands(), wire)
+    for j in 0..still.len() { assert !still[j].flash }
+    assert still.len() == now.len() - 1
+}

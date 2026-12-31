@@ -1,0 +1,203 @@
+/// Beats from narration. `./film voice` writes `films/<name>/voice/voice.json` (each clip's words and
+/// their times); a film places clips on its clock and asks when a phrase is said.
+namespace explain
+
+@derive(std.Json)
+pub struct Spoken { pub text: str, pub from: u64, pub to: u64 }
+@derive(std.Json)
+pub struct Clip { pub id: str, pub file: str, pub nanos: u64, pub words: Vec<Spoken> }
+@derive(std.Json)
+priv struct VoiceFile { clips: Vec<Clip> }
+
+/// `from..to` of a clip, heard from `at`.
+priv struct Placed { clip: u64, at: u64, from: u64, to: u64 }
+
+pub struct Voice { priv dir: str, priv clips: Vec<Clip>, priv placed: Vec<Placed> }
+
+priv fn wrong(detail: str) -> bloodshot.Error { bloodshot.Error { kind: bloodshot.ErrorKind.InvalidInput, detail: "voice: $detail" } }
+
+/// Reads the narration of film `name`.
+pub fn Voice.load(name: str) -> Voice needs { std.sys.Fs } fails { bloodshot.Error } {
+    let dir = "src/examples/studies/$name/voice"
+    let text = try { std.sys.Fs.read_text("$dir/voice.json")? } catch {
+        _ => { fail wrong("films/$name/voice/voice.json is missing; narration is not in the repository, run ./film voice $name <lock.json> <clip>...") }
+    }
+    let file = try { std.json.decode<VoiceFile>(text)? } catch {
+        _ => { fail wrong("films/$name/voice/voice.json is not valid") }
+    }
+    Voice { dir, clips: file.clips, placed: [] }
+}
+
+priv fn Voice.find(o: Voice, id: str) -> u64 fails { bloodshot.Error } {
+    for i in 0..o.clips.len() { if o.clips[i].id == id { return i } }
+    fail wrong("no clip '$id'")
+}
+
+/// Starts clip `id` at `at` on the film's clock and returns when it ends.
+pub fn Voice.place(mut o: Voice, id: str, at: u64) -> u64 fails { bloodshot.Error } {
+    let clip = o.find(id)?
+    o.placed.push(Placed { clip, at, from: 0, to: o.clips[clip].nanos })
+    at + o.clips[clip].nanos
+}
+
+/// Starts part of a clip at `at`: `from..to` in the clip's own time, cut in the pauses that `within`
+/// finds. This is how a sentence waits for the picture without a new take.
+pub fn Voice.place_part(mut o: Voice, id: str, at: u64, from: u64, to: u64 = std.u64.MAX) -> u64 fails { bloodshot.Error } {
+    let clip = o.find(id)?
+    let end = std.num.min<u64>(to, o.clips[clip].nanos)
+    if from >= end { fail wrong("part of '$id' is empty") }
+    o.placed.push(Placed { clip, at, from, to: end })
+    at + end - from
+}
+
+/// Lower case, letters and digits only: "Domain's," matches "domains".
+priv fn plain(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' { out.push(s[i..i + 1].lower()) } else if is_word(b) || b >= 128u8 { out.push(s[i..i + 1]) }
+    }
+    out
+}
+
+priv fn plain_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..s.len + 1 {
+        if i == s.len || s.byte(i) == ' ' {
+            let w = plain(s[from..i])
+            if w.len > 0 { out.push(move w) }
+            from = i + 1
+        }
+    }
+    out
+}
+
+priv fn ends_sentence(w: str) -> bool { w.len > 0 && (w.ends_with(".") || w.ends_with("?") || w.ends_with("!")) }
+
+/// When clip `id` starts to say `phrase`, in the clip's own time. A phrase stays within a sentence. Fails if it never does, or if it
+/// says it twice: use a longer phrase.
+pub fn Voice.within(o: Voice, id: str, phrase: str) -> u64 fails { bloodshot.Error } {
+    let want = plain_words(phrase)
+    let said = o.clips[o.find(id)?].words
+    let found: Option<u64> = .None
+    for i in 0..said.len() {
+        if want.len() == 0 || i + want.len() > said.len() { break }
+        let same = true
+        for k in 0..want.len() {
+            if plain(said[i + k].text) != want[k] { same = false }
+            if k + 1 < want.len() && ends_sentence(said[i + k].text) { same = false }
+        }
+        if same {
+            if found is .Some(_) { fail wrong("'$id' says '$phrase' more than once; use a longer phrase") }
+            found = .Some(said[i].from)
+        }
+    }
+    let .Some(at) = found else { fail wrong("'$id' never says '$phrase'") }
+    at
+}
+
+/// When a placed clip starts to say `phrase`, on the film's clock.
+pub fn Voice.at(o: Voice, id: str, phrase: str) -> u64 fails { bloodshot.Error } {
+    let clip = o.find(id)?
+    let said = o.within(id, phrase)?
+    for i in 0..o.placed.len() {
+        let p = o.placed[i]
+        if p.clip == clip && said >= p.from && said < p.to { return p.at + said - p.from }
+    }
+    fail wrong("place the part of '$id' that says '$phrase' before asking when")
+}
+
+/// Every word of the placed narration with its times on the film's clock, for `Subtitles.new`.
+pub fn Voice.spoken(o: Voice) -> Vec<Spoken> {
+    let out: Vec<Spoken> = []
+    for i in 0..o.placed.len() {
+        let p = o.placed[i]
+        let said = o.clips[p.clip].words
+        for k in 0..said.len() {
+            let w = said[k]
+            if w.from >= p.from && w.from < p.to { out.push(Spoken { text: w.text.clone(), from: p.at + w.from - p.from, to: p.at + w.to - p.from }) }
+        }
+    }
+    out
+}
+
+/// A caption at most this long reads at a glance.
+priv const CAPTION: u64 = 46
+
+pub struct Caption { pub from: u64, pub to: u64, pub text: str }
+
+/// The placed narration as short captions, broken at sentences and at `CAPTION` characters.
+pub fn Voice.captions(o: Voice) -> Vec<Caption> {
+    let out: Vec<Caption> = []
+    for i in 0..o.placed.len() {
+        let p = o.placed[i]
+        let said = o.clips[p.clip].words
+        let text: str = ""
+        let from: u64 = 0
+        for k in 0..said.len() {
+            let w = said[k]
+            if w.from < p.from || w.from >= p.to { continue }
+            let at = p.at + w.from - p.from
+            if text.len > 0 && text.len + 1 + w.text.len > CAPTION {
+                out.push(Caption { from, to: at, text: text.clone() })
+                text = ""
+            }
+            if text.len == 0 { from = at } else { text.push(" ") }
+            text.push(w.text)
+            let last = w.text.byte(w.text.len - 1)
+            if last == '.' || last == '?' || last == '!' || k + 1 == said.len() {
+                out.push(Caption { from, to: at + w.to - w.from + bloodshot.ms(150), text: text.clone() })
+                text = ""
+            }
+        }
+    }
+    out
+}
+
+/// Everything the film plays: narration and sound cues. Pass `Sound.clips` to `Scene.audio`.
+pub struct Sound { pub clips: Vec<bloodshot.AudioClip> }
+
+pub fn Sound.new() -> Sound { Sound { clips: [] } }
+
+priv fn Sound.add(mut s: Sound, path: str, at: u64, gain_db: f32, from: u64 = 0, to: Option<u64> = .None) {
+    let id = bloodshot.ClipId { raw: s.clips.len().to_u32() }
+    s.clips.push(bloodshot.AudioClip { id, path: path.clone(), start_ns: at, gain_db, src_in_ns: from, src_out_ns: to })
+}
+
+pub fn Sound.say(mut s: Sound, o: Voice, gain_db: f32 = 0.0) {
+    for i in 0..o.placed.len() {
+        let p = o.placed[i]
+        s.add("${o.dir}/${o.clips[p.clip].file}", p.at, gain_db, p.from, .Some(p.to))
+    }
+}
+
+/// The engine's own short sounds (`assets/sfx`).
+pub enum Cue { Click, Confirm, Send, Swoosh, Thock }
+
+/// One quiet cue on a landing. -14 dB sits under a voice; keep to one per beat.
+pub fn Sound.cue(mut s: Sound, cue: Cue, at: u64, gain_db: f32 = -14.0) {
+    let name = match cue { Cue.Click => "click", Cue.Confirm => "confirm", Cue.Send => "send", Cue.Swoosh => "swoosh", Cue.Thock => "thock" }
+    s.add("assets/sfx/$name.wav", at, gain_db)
+}
+
+priv fn w(s: str, a: u64) -> Spoken { Spoken { text: s.clone(), from: a, to: a + 5 } }
+
+priv fn sample_voice() -> Voice {
+    Voice { dir: "", placed: [], clips: [Clip { id: "a", file: "a.wav", nanos: 100, words: [w("The", 0), w("Order", 10), w("class.", 20), w("The", 30), w("end.", 40)] }] }
+}
+
+test "explain: a phrase is found by its words, on the film's clock" {
+    let o = sample_voice()
+    let end = o.place("a", 1000)?
+    assert end == 1100
+    assert o.at("a", "order class")? == 1010
+    let twice = try { o.at("a", "the")? } catch { _ => 7 }
+    let never = try { o.at("a", "invoice")? } catch { _ => 8 }
+    assert twice == 7 && never == 8
+    let caps = o.captions()
+    let cut = sample_voice()
+    let done = cut.place_part("a", 1000, cut.within("a", "the end")?, 100)?
+    assert done == 1070 && cut.at("a", "end")? == 1010 && cut.captions().len() == 1
+    assert caps.len() == 2 && caps[0].text == "The Order class." && caps[1].from == 1030
+}

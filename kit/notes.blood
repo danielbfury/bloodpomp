@@ -1,0 +1,222 @@
+/// Words about the picture: a callout with a leader, a hover card, a name line, words that light up as they
+/// are said, a mouse pointer.
+namespace explain
+
+/// Words of one color in a line that has several: `[say("cache hit", GREEN), say(" · 2 ms", QUIET)]`.
+pub struct Part { pub text: str, pub ink: ui.Color = PAPER }
+
+pub fn say(text: str, ink: ui.Color = PAPER) -> Part { Part { text: text.clone(), ink } }
+
+pub fn parts_wide(parts: Vec<Part>, size: f32) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..parts.len() { w += wide(parts[i].text, size) }
+    w
+}
+
+/// Draws a line of parts from `x`. Returns where it ends.
+pub fn Pen.parts(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, parts: Vec<Part>, x: f32, y: f32, size: f32) -> f32 {
+    let at = x
+    for i in 0..parts.len() { at = p.text(mut stage, mut v, "$key$i", parts[i].text, at, y, size, parts[i].ink) }
+    at
+}
+
+/// A note tied to a point: a ring on it, a line out to (`dx`, `dy`), and words. It needs no box of its own,
+/// so it suits a diagram; for a line of code use `Code.note`. Give the ring the tone of the words.
+pub struct Callout {
+    pub x: f32
+    pub y: f32
+    /// Where the words are from the point. The line leaves at a slant and arrives level.
+    pub dx: f32 = 34.0
+    pub dy: f32 = -26.0
+    pub lines: Vec<Vec<Part>>
+    pub ink: ui.Color = AMBER
+    pub size: f32 = 12.0
+    /// Puts the words on a chip, for a busy ground.
+    pub chip: bool = false
+}
+
+/// `up` is 0 to 1: `during(t, at, until)`. The ring comes first, then the line, then the words.
+pub fn Pen.callout(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, c: Callout, up: f32) {
+    if up <= 0.004 || p.blank() { return }
+    let ring = soft(up / 0.35)
+    let lead = soft((up - 0.15) / 0.5)
+    let said = soft((up - 0.45) / 0.55)
+    let sk = bloodshot.Sketch.new()
+    let at = p.point(c.x, c.y)
+    let k = p.scale * (0.6 + 0.4 * ring)
+    sk.arc(bloodshot.ArcSpec { center: at, radius: 2.0 * k }, ui.canvas.StrokeStyle { width: 4.0 * k, ink: p.ink(bloodshot.with_alpha(BLACK, ring)) })
+    sk.arc(bloodshot.ArcSpec { center: at, radius: 4.0 * k }, ui.canvas.StrokeStyle { width: 0.8 * k, ink: p.ink(bloodshot.with_alpha(c.ink, ring)) })
+    sk.arc(bloodshot.ArcSpec { center: at, radius: 0.95 * k }, ui.canvas.StrokeStyle { width: 1.9 * k, ink: p.ink(bloodshot.with_alpha(c.ink, ring)) })
+    let side: f32 = if c.dx < 0.0 { -1.0 } else { 1.0 }
+    let end = pt(c.x + c.dx, c.y + c.dy)
+    // It leaves from the ring's edge toward the knee, and runs level for the last stretch.
+    let flat = std.num.min<f32>(14.0, c.dx.abs())
+    let knee = pt(end.x - side * flat, end.y)
+    let first = if c.dy.abs() < 0.5 { pt(end.x, end.y) } else { knee }
+    let d = std.num.max<f32>(ui.canvas.Pt.dist(pt(c.x, c.y), first), 0.001)
+    let from = pt(c.x + (first.x - c.x) / d * 4.2, c.y + (first.y - c.y) / d * 4.2)
+    let w: f32 = 0.0
+    for i in 0..c.lines.len() { w = std.num.max<f32>(w, parts_wide(c.lines[i], c.size)) }
+    let row = c.size * 1.5
+    let tall = row * c.lines.len().to_f32()
+    let gap: f32 = if c.chip { 7.0 } else { 4.0 }
+    let x = if side > 0.0 { end.x + gap } else { end.x - gap - w }
+    if c.chip { p.faded(said).box(mut stage, mut v, key, ui.Rect.new(x - 7.0, end.y - tall * 0.5 - 3.0, w + 14.0, tall + 6.0), BoxLook { fill: PANEL, rim: FAINT, radius: 4.0 }) }
+    let way: Vec<ui.canvas.Pt> = [from]
+    if c.dy.abs() >= 0.5 { way.push(knee) }
+    way.push(end)
+    p.line(mut v, "${key}_l", way, LineLook { ink: c.ink, width: 0.8, drawn: lead })
+    paint(mut v, "${key}_o", sk)
+    for i in 0..c.lines.len() {
+        let y = end.y + (i.to_f32() - (c.lines.len() - 1).to_f32() * 0.5) * row
+        let left = if side > 0.0 { x } else { x + w - parts_wide(c.lines[i], c.size) }
+        let _ = p.faded(said).parts(mut stage, mut v, "${key}_$i", c.lines[i], left + side * 3.0 * (said - 1.0), y, c.size)
+    }
+}
+
+/// A card that explains a word, as an editor does: `head` is the type or signature, `body` the lines under
+/// it. (`x`, `y`) is the word it belongs to; it stands above, or `below`. `up` is `during(t, at, until)`.
+pub fn Pen.hover(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, head: Vec<Part>, body: Vec<str>, up: f32, below: bool = false, size: f32 = 11.0) {
+    if up <= 0.004 || p.blank() { return }
+    let w = parts_wide(head, size)
+    for i in 0..body.len() { w = std.num.max<f32>(w, wide(body[i], size * 0.92)) }
+    let row = size * 1.6
+    let h = 12.0 + row + (if body.len() > 0 { 8.0 + row * body.len().to_f32() } else { 0.0 })
+    let e = soft(up)
+    let top = (if below { y + size * 0.9 } else { y - size * 0.9 - h }) + (if below { -4.0 } else { 4.0 }) * (1.0 - e)
+    let q = p.faded(e)
+    q.box(mut stage, mut v, key, ui.Rect.new(x - 10.0, top, w + 20.0, h), BoxLook { fill: ui.Color.srgb(18u8, 18u8, 19u8, 1.0), rim: ui.Color.srgb(62u8, 62u8, 64u8, 1.0), radius: 5.0 })
+    let _ = q.parts(mut stage, mut v, "${key}_h", head, x, top + 6.0 + row * 0.5, size)
+    if body.len() == 0 { return }
+    q.line(mut v, "${key}_r", [pt(x - 9.0, top + 9.0 + row), pt(x + w + 9.0, top + 9.0 + row)], LineLook { ink: FAINT, width: 0.8 })
+    for i in 0..body.len() { let _ = q.text(mut stage, mut v, "${key}_b$i", body[i], x, top + 14.0 + row * (i.to_f32() + 1.5), size * 0.92, QUIET) }
+}
+
+/// Who is speaking, or what is shown: a bar that grows, a name and a quieter line. Lower left by custom.
+pub fn Pen.name_line(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, name: str, role: str, up: f32, x: f32 = 70.0, y: f32 = 440.0, ink: ui.Color = AMBER) {
+    if up <= 0.004 || p.blank() { return }
+    let bar = soft(up / 0.45)
+    p.faded(ui.clamp01(3.0 * bar)).box(mut stage, mut v, key, ui.Rect.new(x, y + 21.0 - 21.0 * bar, 2.5, 42.0 * bar), BoxLook { fill: ink, width: 0.0, radius: 1.2 })
+    let (a, b) = (soft((up - 0.2) / 0.5), soft((up - 0.45) / 0.55))
+    let _ = p.faded(a).text(mut stage, mut v, "${key}_n", name, x + 14.0 - 8.0 * (1.0 - a), y + 12.0, 19.0, PAPER)
+    let _ = p.faded(b).text(mut stage, mut v, "${key}_r", role, x + 14.0 - 8.0 * (1.0 - b), y + 33.0, 12.5, QUIET)
+}
+
+/// The narration on a dark pane, two short lines at a time, the word being said on a chip. Get `words` from
+/// `Voice.spoken`. Use it, `caption` or `footer`, not two of them. For a film that is watched without sound.
+pub struct Subtitles { pub pages: Vec<SubPage> }
+pub struct SubPage { pub from: u64, pub to: u64, pub lines: Vec<Vec<Spoken>> }
+
+/// Breaks words into pages of at most two lines of `most` characters, a new page after each sentence.
+pub fn Subtitles.new(words: Vec<Spoken>, most: u64 = 34) -> Subtitles {
+    let pages: Vec<SubPage> = []
+    let lines: Vec<Vec<Spoken>> = [[]]
+    let used: f32 = 0.0
+    for i in 0..words.len() {
+        let w = words[i]
+        let long = chars(w.text)
+        if used > 0.0 && used + 1.0 + long > most.to_f32() {
+            if lines.len() >= 2 {
+                pages.push(page_of(lines))
+                lines = [[]]
+            } else {
+                lines.push([])
+            }
+            used = 0.0
+        }
+        let last = lines.len() - 1
+        lines[last].push(w.clone())
+        used += long + (if used > 0.0 { 1.0 } else { 0.0 })
+        let ends = w.text.len > 0 && (w.text.byte(w.text.len - 1) == '.' || w.text.byte(w.text.len - 1) == '?' || w.text.byte(w.text.len - 1) == '!')
+        if ends || i + 1 == words.len() {
+            pages.push(page_of(lines))
+            lines = [[]]
+            used = 0.0
+        }
+    }
+    // A page stays until the next one, unless there is a pause.
+    for i in 0..pages.len() {
+        let hold = pages[i].to + bloodshot.ms(500)
+        pages[i].to = if i + 1 < pages.len() { std.num.min<u64>(hold, pages[i + 1].from) } else { hold }
+    }
+    Subtitles { pages }
+}
+
+priv fn page_of(lines: Vec<Vec<Spoken>>) -> SubPage {
+    let end = lines[lines.len() - 1]
+    SubPage { from: lines[0][0].from, to: end[end.len() - 1].to, lines: lines.clone() }
+}
+
+pub fn Pen.subtitles(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, s: Subtitles, y: f32 = 470.0, size: f32 = 21.0, ink: ui.Color = AMBER) {
+    for i in 0..s.pages.len() {
+        let g = s.pages[i]
+        if t < g.from || t >= g.to { continue }
+        let q = p.faded(show(t, g.from, 120) * (1.0 - bloodshot.ramp(t, g.to - bloodshot.ms(120), bloodshot.ms(120))))
+        let row = size * 1.4
+        let w: f32 = 0.0
+        for k in 0..g.lines.len() { w = std.num.max<f32>(w, line_wide(g.lines[k], size)) }
+        let n = g.lines.len().to_f32()
+        q.box(mut stage, mut v, "sub_$i", ui.Rect.new(480.0 - w * 0.5 - size * 0.7, y - row * (n - 0.5) - size * 0.3, w + size * 1.4, row * n + size * 0.6), BoxLook { fill: ui.Color.srgb(6u8, 6u8, 7u8, 1.0), rim: ui.Color.srgb(26u8, 26u8, 28u8, 1.0), radius: 8.0 })
+        for k in 0..g.lines.len() {
+            let line = g.lines[k]
+            let x = 480.0 - line_wide(line, size) * 0.5
+            let cy = y - row * (g.lines.len() - 1 - k).to_f32()
+            for j in 0..line.len() {
+                let word = line[j]
+                let long = wide(word.text, size)
+                // A word is lit until the next one starts.
+                let next = if j + 1 < line.len() { line[j + 1].from } else if k + 1 < g.lines.len() { g.lines[k + 1][0].from } else { word.to + bloodshot.ms(120) }
+                let now = glide(t, word.from, 90) * (1.0 - glide(t, next, 110))
+                if now > 0.01 { q.faded(now).box(mut stage, mut v, "sub_${i}_${k}_${j}c", ui.Rect.new(x - 4.0, cy - size * 0.62, long + 8.0, size * 1.24), BoxLook { fill: bloodshot.mix_color(BLACK, ink, 0.075), width: 0.0, radius: 4.0 }) }
+                let base = if t < word.from { FADED } else { PAPER }
+                let _ = q.text(mut stage, mut v, "sub_${i}_${k}_$j", word.text, x, cy, size, bloodshot.mix_color(base, ink, now))
+                x += long + EM * size
+            }
+        }
+    }
+}
+
+/// Words that are still to be said. Dim, but it reads.
+priv const FADED: ui.Color = ui.Color.srgb(138u8, 140u8, 141u8, 1.0)
+
+priv fn line_wide(line: Vec<Spoken>, size: f32) -> f32 {
+    let w: f32 = -EM * size
+    for i in 0..line.len() { w += wide(line[i].text, size) + EM * size }
+    std.num.max<f32>(w, 0.0)
+}
+
+/// A mouse pointer on a way through `stops` (when it is there, and where), with a press at each time in
+/// `clicks`. It rests between stops.
+pub fn Pen.mouse(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, stops: [(u64, ui.canvas.Pt)], clicks: [u64], size: f32 = 1.0) {
+    if p.blank() || stops.len == 0 || t < stops[0].0 { return }
+    let at = stops[0].1
+    for i in 1..stops.len {
+        // It sets off half a second or so before it is due, and arrives softly.
+        let long = ui.canvas.Pt.dist(stops[i - 1].1, stops[i].1)
+        let ms = std.num.min<u64>((320.0 + 1.1 * long).to_u64(), (stops[i].0 - stops[i - 1].0) / 1_000_000)
+        let u = glide(t, stops[i].0 - bloodshot.ms(ms), ms)
+        // A hand moves in a slight arc.
+        let bow = std.f32.sin(3.1415927 * u) * long * 0.06
+        at = pt(at.x + (stops[i].1.x - at.x) * u + (if u < 1.0 { bow * 0.4 } else { 0.0 }), at.y + (stops[i].1.y - at.y) * u - (if u < 1.0 { bow } else { 0.0 }))
+    }
+    let (down, wave) = (0.0f32, 0.0f32)
+    for i in 0..clicks.len {
+        if t + bloodshot.ms(90) < clicks[i] { continue }
+        let press = if t < clicks[i] { bloodshot.ramp(t, clicks[i] - bloodshot.ms(90), bloodshot.ms(90)) } else { 1.0 - bloodshot.ramp(t, clicks[i] + bloodshot.ms(60), bloodshot.ms(140)) }
+        down = std.num.max<f32>(down, press)
+        if t >= clicks[i] && t < clicks[i] + bloodshot.ms(500) { wave = bloodshot.ramp(t, clicks[i], bloodshot.ms(500)) }
+    }
+    let sk = bloodshot.Sketch.new()
+    let q = p.point(at.x, at.y)
+    bloodshot.draw_cursor(mut sk, bloodshot.CursorKind.Arrow, bloodshot.CursorSpec { x: q.x, y: q.y, scale: 1.05 * size * p.scale, click_down: down, ripple_progress: wave, ripple_color: AMBER, alpha: p.alpha * show(t, stops[0].0, 200) })
+    paint(mut v, key, sk)
+}
+
+test "explain: subtitles hold two lines and turn the page at a sentence" {
+    let words: Vec<Spoken> = []
+    let all = ["Your", "agent", "asks", "for", "everything", "it", "needs,", "and", "it", "answers", "once.", "Then", "it", "rests."]
+    for i in 0..14 { words.push(Spoken { text: all[i].clone(), from: bloodshot.ms(300 * i), to: bloodshot.ms(300 * i + 250) }) }
+    let s = Subtitles.new(words, 34)
+    assert s.pages.len() == 2 && s.pages[0].lines.len() == 2 && s.pages[1].lines[0].len() == 3
+    assert s.pages[0].to == s.pages[1].from
+}

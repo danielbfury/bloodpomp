@@ -1,0 +1,97 @@
+/// Abstraction, the payment script: one interface, three providers behind it, the code, and a gift card
+/// that plugs in without the checkout changing. Three sections: a stage, the code walk, the stage again.
+namespace bloodshot.abstraction
+
+pub struct Film {
+    priv beats: Beats
+    priv icons: explain.Icons
+    priv story: explain.Camera
+    priv into: explain.Into
+    priv code: explain.Code
+    priv outro: explain.Camera
+    priv dip: explain.Dip
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(film: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let b = film.beats
+        let style = v.style(ui.Style { bg: .Some(explain.BLACK) })
+        v.stack("root", ui.Box { style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if t < film.into.done() {
+                let world = film.story.open(mut stage, v, t)
+                draw_stage(world, mut stage, mut v, t, film.icons, story(t, b), [Pay { x: 210.0, packet: b.first }, Pay { x: 750.0, packet: b.second }])
+                explain.close(mut stage, v)
+                let page = film.into.open(mut stage, v, t)
+                page.header(mut stage, mut v, "abstraction", "the payment script", t, bloodshot.ms(300))
+                page.footer(mut stage, mut v, t, story_feet(b))
+                explain.close(mut stage, v)
+            }
+            if t > CODE && t < b.outro + bloodshot.ms(DIP_MS / 2) {
+                let code = if t < film.into.done() { film.into.enter(mut stage, mut v, t) } else { explain.fade_page(mut stage, v, film.dip.alpha(t)) }
+                if !code.blank() {
+                    // Its own stack: both sections name a header and a footer.
+                    v.stack("walk", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v => bloodshot.code_walk.draw(code, mut stage, mut v, t - CODE, film.code) }
+                }
+                explain.close(mut stage, v)
+            }
+            if t >= b.outro + bloodshot.ms(DIP_MS / 2) {
+                let world = film.outro.open(mut stage, v, t, film.dip.alpha(t))
+                draw_stage(world, mut stage, mut v, t, film.icons, outro(t, b), [Pay { x: 885.0, packet: b.still }])
+                explain.close(mut stage, v)
+                let page = explain.fade_page(mut stage, v, film.dip.alpha(t))
+                page.header(mut stage, mut v, "abstraction", "the payment script")
+                page.footer(mut stage, mut v, t, outro_feet(b))
+                explain.close(mut stage, v)
+            }
+        }
+    }
+}
+
+priv fn build_scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let voice = explain.Voice.load("abstraction")?
+    let b = beats(mut voice)?
+    let sound = explain.Sound.new()
+    sound.say(voice, 2.0)
+    for at in [b.first.lands(), b.second.lands(), b.fits(0), b.fits(1), b.fits(2), b.still.lands()] { sound.cue(explain.Cue.Confirm, at, -20.0) }
+
+    let seq = bloodshot.Seq.new()
+    let marks: [(u64, str); 9] = [(0, "interface"), (b.drops[0], "providers"), (b.behind, "behind"), (b.wrap, "stripe"), (b.slides[0], "wise"), (b.slides[1], "paypal"), (b.back, "adapter"), (CODE, "code"), (b.outro, "gift card")]
+    for i in 0..marks.len {
+        seq.seek(marks[i].0)
+        let _ = seq.beat(marks[i].1)
+    }
+    let end = b.outro + OUTRO_LONG
+    seq.seek(end)
+    let story = camera(b)
+    let into = story.exit ?? explain.Into { at: 0, dur: 1, focus: ui.Rect.zero() }
+    let whips = story.redraws()
+    let more = into.redraws()
+    for i in 0..more.len() { whips.push(more[i]) }
+    let back = outro_camera(b)
+    let still = back.redraws()
+    for i in 0..still.len() { whips.push(still[i]) }
+    bloodshot.Scene<Film> {
+        title: "Abstraction", duration_ns: end, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Film {
+            icons: explain.Icons.load(["credit-card", "bank", "wallet", "gift", "plug", "check-circle"])?
+            story, into, code: bloodshot.code_walk.load()?, outro: back
+            dip: explain.Dip { at: b.outro, dur_ms: DIP_MS }, beats: b
+        }
+        whips, auto_glide: true, audio: sound.clips, fonts: explain.fonts()?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(build_scene()?, opts)
+        } catch {
+            e => { std.sys.Stdio.eprintln("Abstraction: ${e.detail}"); 1u8 }
+        }
+    }
+}

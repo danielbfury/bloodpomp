@@ -1,0 +1,184 @@
+/// The showroom: every component of the kit, moving, one page each. Each page is one function in its own
+/// file, drawn in page time (0 when it comes in): copy from there. The change from one page to the next is
+/// itself a component, and the chip at the top right names it.
+namespace bloodshot.showroom
+
+/// A page: its name, how long it stays, and how it comes in.
+priv struct Page { name: str, secs: f32, how: explain.How, way: explain.Way = explain.Way.Left, ms: u64 = 800, from: u64 = 0 }
+
+pub struct Film {
+    priv pages: Vec<Page>
+    priv names: Vec<explain.Say>
+    priv tags: Vec<explain.Say>
+    priv parts: Parts
+}
+
+/// What the pages need that is built once.
+pub struct Parts {
+    pub dice: explain.Model
+    pub server: explain.Model
+    pub store: explain.Model
+    pub gear: explain.Model
+    pub coin: explain.Model
+    pub laptop: explain.Model
+    pub cloud: explain.Model
+    pub morph: explain.Form
+    pub helix: explain.Form
+    pub knot: explain.Form
+    pub drum: explain.Form
+    pub cache: explain.Form
+    pub code: explain.Code
+    pub said: explain.Subtitles
+    pub camera: explain.Camera
+    pub room: explain.Room
+    pub visit: explain.Visit
+}
+
+priv fn swap_of(g: Page) -> explain.Swap { explain.Swap { at: g.from, how: g.how, way: g.way, ms: g.ms } }
+
+impl bloodshot.Painter for Film {
+    fn draw(film: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let style = v.style(ui.Style { bg: .Some(explain.BLACK) })
+        v.stack("root", ui.Box { style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            for i in 0..film.pages.len() {
+                let g = film.pages[i]
+                if t < g.from { break }
+                let last = i + 1 == film.pages.len()
+                if !last && t >= swap_of(film.pages[i + 1]).done() { continue }
+                let leaving = !last && t >= film.pages[i + 1].from
+                let changes = i > 0 && t < swap_of(g).done()
+                let p = if leaving { swap_of(film.pages[i + 1]).leave(mut stage, mut v, t) } else if changes { swap_of(g).enter(mut stage, mut v, t) } else { explain.Pen {} }
+                film.page(i, p, mut stage, mut v, t - g.from)
+                if leaving || changes { explain.close(mut stage, v) }
+            }
+            let glare: f32 = 0.0
+            for i in 1..film.pages.len() {
+                swap_of(film.pages[i]).flash(mut stage, mut v, t)
+                glare = std.num.max<f32>(glare, swap_of(film.pages[i]).glare(t))
+            }
+            // The page's own words, above the changing pages.
+            let top = explain.on_top(mut stage, v).faded(ui.clamp01(1.0 - 4.0 * glare))
+            let _ = top.text(mut stage, mut v, "topic", "showroom", 70.0, 48.0, 15.0, explain.AMBER)
+            top.saying(mut stage, mut v, "name", t, film.names, 70.0 + explain.wide("showroom  ", 15.0), 48.0, 15.0, explain.Align.Left)
+            top.saying(mut stage, mut v, "how", t, film.tags, 890.0, 48.0, 11.0, explain.Align.Right)
+            explain.close(mut stage, v)
+        }
+    }
+}
+
+priv fn Film.page(film: Film, i: u64, p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let o = film.parts
+    match i {
+        0 => orb(p, mut stage, mut v, t)
+        1 => effects(p, mut stage, mut v, t)
+        2 => o.forms(p, mut stage, mut v, t)
+        3 => o.solids(p, mut stage, mut v, t)
+        4 => o.dive(p, mut stage, mut v, t)
+        5 => notes(p, mut stage, mut v, t)
+        6 => wires(p, mut stage, mut v, t)
+        7 => o.reading(p, mut stage, mut v, t)
+        8 => checks(p, mut stage, mut v, t)
+        9 => dials(p, mut stage, mut v, t)
+        10 => bars(p, mut stage, mut v, t)
+        11 => plot(p, mut stage, mut v, t)
+        12 => lanes(p, mut stage, mut v, t)
+        13 => terminal(p, mut stage, mut v, t)
+        14 => files(p, mut stage, mut v, t)
+        15 => tree(p, mut stage, mut v, t)
+        16 => chat(p, mut stage, mut v, t)
+        17 => sequence(p, mut stage, mut v, t)
+        _ => o.words(p, mut stage, mut v, t)
+    }
+}
+
+pub fn ms(n: u64) -> u64 { bloodshot.ms(n) }
+pub fn pt(x: f32, y: f32) -> ui.canvas.Pt { explain.pt(x, y) }
+
+priv fn build_scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let pages: Vec<Page> = [
+        Page { name: "orb, bolt, blast, jolt, rewind", secs: 12.5, how: explain.How.Fade }
+        Page { name: "shield, scan, glitch, burn, crackle", secs: 8.0, how: explain.How.Fade }
+        Page { name: "forms", secs: 9.5, how: explain.How.Push }
+        Page { name: "solids", secs: 9.0, how: explain.How.Cube, ms: 1100 }
+        Page { name: "a form in a room", secs: 9.0, how: explain.How.Iris }
+        Page { name: "callouts, status, spinner, timer", secs: 8.5, how: explain.How.Slide }
+        Page { name: "flow, a snapped wire, pointer", secs: 7.0, how: explain.How.Push, way: explain.Way.Up }
+        Page { name: "hover card and loupe on code", secs: 7.5, how: explain.How.Flip, ms: 1000 }
+        Page { name: "checklist and confetti", secs: 8.5, how: explain.How.Whip }
+        Page { name: "dials, a level, rolling numbers", secs: 7.5, how: explain.How.Fade }
+        Page { name: "bars", secs: 7.5, how: explain.How.Wipe }
+        Page { name: "plot", secs: 7.0, how: explain.How.Push }
+        Page { name: "lanes", secs: 6.0, how: explain.How.Push, way: explain.Way.Up }
+        Page { name: "terminal", secs: 9.0, how: explain.How.Flash }
+        Page { name: "changed files", secs: 6.0, how: explain.How.Slide, way: explain.Way.Up }
+        Page { name: "tree", secs: 6.5, how: explain.How.Push }
+        Page { name: "chat", secs: 8.5, how: explain.How.Cube, way: explain.Way.Up, ms: 1100 }
+        Page { name: "sequence", secs: 8.0, how: explain.How.Fade }
+        Page { name: "name line and subtitles", secs: 8.0, how: explain.How.Iris }
+    ]
+    let hows = ["", "fade", "push", "cube", "iris", "slide", "push up", "flip", "whip", "fade", "wipe", "push", "push up", "flash", "slide up", "push", "cube up", "fade", "iris"]
+    let names: Vec<explain.Say> = []
+    let tags: Vec<explain.Say> = []
+    let whips: Vec<bloodshot.Span> = []
+    let seq = bloodshot.Seq.new()
+    let at: u64 = 0
+    for i in 0..pages.len() {
+        pages[i].from = at
+        let _ = seq.beat(pages[i].name)
+        names.push(explain.Say { at, text: pages[i].name.clone(), ink: explain.PAPER })
+        tags.push(explain.Say { at, text: if i == 0 { "" } else { "in by ${hows[i]}" }, ink: explain.QUIET })
+        if i > 0 { whips.push(bloodshot.Span.new(at, at + ms(pages[i].ms + 50))) }
+        at += ms((pages[i].secs * 1000.0).to_u64())
+        seq.seek(at)
+    }
+    // Fast on purpose, so `verify` does not read them as a fault: the two jolts, the tape, digits that roll.
+    whips.push(bloodshot.Span.new(ZAP.lands(), ZAP.lands() + ms(900)))
+    whips.push(bloodshot.Span.new(BOOM, TAPE + ms(1400)))
+    whips.push(bloodshot.Span.new(pages[9].from + ms(600), pages[9].from + ms(6200)))
+    whips.push(bloodshot.Span.new(pages[10].from + ms(600), pages[10].from + ms(2200)))
+    whips.push(bloodshot.Span.new(pages[8].from + ms(1900), pages[8].from + ms(5300)))
+    whips.push(bloodshot.Span.new(pages[14].from + ms(800), pages[14].from + ms(1300)))
+    let room = explain.Room { x: 480.0, y: 250.0 }
+    let camera = explain.Camera {}
+    let visit = camera.dive(room, ms(2000))
+    visit = camera.surface(visit, visit.arrived() + ms(2300))
+    let sound = explain.Sound.new()
+    for i in 0..pages.len() {
+        match i {
+            0 => { sound.cue(explain.Cue.Send, ms(900), 0.0); sound.cue(explain.Cue.Thock, ORDER.lands(), 0.0); sound.cue(explain.Cue.Thock, ZAP.lands(), 3.0) }
+            8 => { sound.cue(explain.Cue.Confirm, pages[i].from + ms(4900), 0.0) }
+            6 => { sound.cue(explain.Cue.Click, pages[i].from + ms(3450), 0.0) }
+            _ => if i > 0 && (i == 2 || i == 5 || i == 14) { sound.cue(explain.Cue.Swoosh, pages[i].from, -4.0) }
+        }
+    }
+    let s = explain.Figure.Sphere { r: 72.0 }
+    let parts = Parts {
+        dice: explain.Model.block(), server: explain.Model.server(), store: explain.Model.database(), gear: explain.Model.gear(), coin: explain.Model.coin()
+        laptop: explain.Model.laptop(), cloud: explain.Model.cloud()?
+        morph: explain.Form.new([s, explain.Figure.Crate { w: 116.0, h: 116.0, d: 116.0, edges: 0.4 }, explain.Figure.Lattice { w: 116.0, h: 116.0, d: 116.0 }, explain.Figure.Torus { r: 62.0, tube: 24.0 }], 640)
+        helix: explain.Form.new([explain.Figure.Helix { r: 24.0, h: 150.0, turns: 2.0 }], 300)
+        knot: explain.Form.new([explain.Figure.Knot { r: 44.0, tube: 34.0 }], 420)
+        drum: explain.Form.new([explain.Figure.Drum { r: 38.0, h: 76.0 }], 300)
+        cache: explain.Form.new([explain.Figure.Crate { w: 90.0, h: 90.0, d: 90.0, edges: 0.5 }, explain.Figure.Sheet { w: 210.0, h: 100.0 }], 420)
+        code: sample_code()?, said: subtitles(), camera, room, visit
+    }
+    bloodshot.Scene<Film> {
+        title: "Showroom", duration_ns: at, tl: seq.compile_timeline()?, shaders: explain.shaders()?
+        spec: bloodshot.CanvasSpec.hd1080p60(), rig: Film { pages, names, tags, parts: move parts }
+        whips, auto_glide: true, audio: sound.clips.clone(), fonts: explain.fonts()?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(build_scene()?, opts)
+        } catch {
+            e => { std.sys.Stdio.eprintln("showroom: ${e.detail}"); 1u8 }
+        }
+    }
+}

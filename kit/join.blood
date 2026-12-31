@@ -1,0 +1,170 @@
+/// Where wires and bolts hold on: the outline of a box, an orb, a solid or a form, and the point on it that a
+/// line meets. Take ends from here instead of typing coordinates, and nothing stops short of a box, whatever
+/// its size and however it moves.
+namespace explain
+
+/// What a line can hold on to: an outline, and the point inside it that lines aim at.
+pub struct Body {
+    pub mid: ui.canvas.Pt
+    /// The outline as separate edges. Empty for a bare point.
+    pub edges: Vec<(ui.canvas.Pt, ui.canvas.Pt)>
+    pub bare: bool = false
+}
+
+priv fn closed(mid: ui.canvas.Pt, way: Vec<ui.canvas.Pt>) -> Body {
+    let edges: Vec<(ui.canvas.Pt, ui.canvas.Pt)> = []
+    for i in 0..way.len() { edges.push((way[i], way[(i + 1) % way.len()])) }
+    Body { mid, edges }
+}
+
+/// A box as something to hold on to. Give it the rect the box has in this frame; for one that moves, that is
+/// the moved rect.
+pub fn body(r: ui.Rect, radius: f32 = 6.0) -> Body { closed(pt(r.x + r.w * 0.5, r.y + r.h * 0.5), outline(r, radius)) }
+/// A bare point, for a line that comes out of nowhere. To meet a box, use its `body`.
+pub fn spot(x: f32, y: f32) -> Body { Body { mid: pt(x, y), edges: [], bare: true } }
+
+pub fn Card.body(c: Card) -> Body { body(c.rect, c.look.radius) }
+pub fn Orb.body(o: Orb) -> Body { closed(pt(o.x, o.y), round_of(o.x, o.y, o.r)) }
+pub fn Shield.body(s: Shield) -> Body { closed(pt(s.x, s.y), round_of(s.x, s.y, s.r)) }
+/// The dots' outline as they stand now: it follows a turn and a morph.
+pub fn Form.body(f: Form, s: Stand) -> Body {
+    let units = f.stand(s)
+    let r = f.reach * s.scale
+    let flat: Vec<ui.canvas.Pt> = Vec.with_capacity(units.len())
+    for i in 0..units.len() {
+        let e = units[i].0
+        let k = lens(e.z * r) * r
+        flat.push(pt(s.x + e.x * k, s.y + e.y * k))
+    }
+    closed(pt(s.x, s.y), hull(flat))
+}
+/// The silhouette as it stands now: it follows a turn, and parts that are pulled apart.
+pub fn Model.body(m: Model, s: Solid) -> Body {
+    let flat = m.flat(s)
+    let edges: Vec<(ui.canvas.Pt, ui.canvas.Pt)> = Vec.with_capacity(m.faces.len() * 3)
+    for i in 0..m.faces.len() {
+        let f = m.faces[i]
+        let (a, b, c) = (flat[f.a.to_u64()], flat[f.b.to_u64()], flat[f.c.to_u64()])
+        edges.push((a, b))
+        edges.push((b, c))
+        edges.push((c, a))
+    }
+    Body { mid: pt(s.x, s.y), edges }
+}
+
+/// The same outline, with lines aimed (`dx`, `dy`) beside its middle: two that would run over each other part.
+pub fn Body.aimed(b: Body, dx: f32, dy: f32) -> Body { Body { mid: pt(b.mid.x + dx, b.mid.y + dy), edges: b.edges.clone(), bare: b.bare } }
+
+/// The last crossing of the outline on the way from `from` along (`dx`, `dy`), a unit direction.
+priv fn Body.exit(b: Body, from: ui.canvas.Pt, dx: f32, dy: f32) -> ui.canvas.Pt {
+    let far: f32 = 0.0
+    for i in 0..b.edges.len() {
+        let (p, q) = b.edges[i]
+        // Which side of the ray each end is on, and how far along the edge crosses it.
+        let (sp, sq) = ((p.x - from.x) * dy - (p.y - from.y) * dx, (q.x - from.x) * dy - (q.y - from.y) * dx)
+        if (sp > 0.0) == (sq > 0.0) { continue }
+        let u = sp / (sp - sq)
+        far = std.num.max<f32>(far, (p.x + (q.x - p.x) * u - from.x) * dx + (p.y + (q.y - p.y) * u - from.y) * dy)
+    }
+    pt(from.x + dx * far, from.y + dy * far)
+}
+
+/// Where a straight line from the middle toward `to` leaves the outline.
+pub fn Body.toward(b: Body, to: ui.canvas.Pt) -> ui.canvas.Pt {
+    let d = ui.canvas.Pt.dist(b.mid, to)
+    if d < 0.001 { return b.mid }
+    b.exit(b.mid, (to.x - b.mid.x) / d, (to.y - b.mid.y) / d)
+}
+
+/// A point on one side, `off` from its middle, for a wire that is bent by hand.
+pub fn Body.right(b: Body, off: f32 = 0.0) -> ui.canvas.Pt { b.exit(pt(b.mid.x, b.mid.y + off), 1.0, 0.0) }
+pub fn Body.left(b: Body, off: f32 = 0.0) -> ui.canvas.Pt { b.exit(pt(b.mid.x, b.mid.y + off), -1.0, 0.0) }
+pub fn Body.top(b: Body, off: f32 = 0.0) -> ui.canvas.Pt { b.exit(pt(b.mid.x + off, b.mid.y), 0.0, -1.0) }
+pub fn Body.bottom(b: Body, off: f32 = 0.0) -> ui.canvas.Pt { b.exit(pt(b.mid.x + off, b.mid.y), 0.0, 1.0) }
+
+/// The two ends of a straight line between the middles, cut at the outlines. A bolt runs here.
+pub fn joint(a: Body, b: Body) -> [ui.canvas.Pt; 2] {
+    let from = a.toward(b.mid)
+    [from, b.toward(from)]
+}
+
+/// A wire from one outline to the other, for `Pen.line`, `packet`, `flow` and `snapped`: level or upright
+/// where the two middles face each other (within 12 points), and otherwise a soft S between the sides that do.
+pub fn wire(a: Body, b: Body) -> Vec<ui.canvas.Pt> {
+    let (dx, dy) = (b.mid.x - a.mid.x, b.mid.y - a.mid.y)
+    let upright = dy.abs() > dx.abs()
+    // Middles that are a little apart: level, halfway between them, rather than a wobble.
+    let gap = if upright { dx } else { dy }
+    let off = if gap.abs() < 12.0 && !a.bare && !b.bare { gap * 0.5 } else { 0.0 }
+    let (from, to) = if upright {
+        if dy > 0.0 { (a.bottom(off), b.top(-off)) } else { (a.top(off), b.bottom(-off)) }
+    } else if dx > 0.0 { (a.right(off), b.left(-off)) } else { (a.left(off), b.right(-off)) }
+    if (if upright { from.x - to.x } else { from.y - to.y }).abs() < 0.5 { [from, to] } else { curve(from, to, upright) }
+}
+
+/// `verify` fails when a bolt from a bare point stops a little short of a box: it was meant to touch.
+pub fn Pen.near_miss(p: Pen, stage: bloodshot.Stage, b: Body) -> bool {
+    if !b.bare { return false }
+    let c = p.point(b.mid.x, b.mid.y)
+    for i in 0..stage.lights.len() {
+        let q = stage.lights[i]
+        if (q.flags & IS_PANE) == 0u32 || unhalf(q.radii)[3] != p.depth { continue }
+        let r = std.simd.f32x4.to_array(q.rect)
+        let near = pt(std.num.clamp<f32>(c.x, r[0], r[0] + r[2]), std.num.clamp<f32>(c.y, r[1], r[1] + r[3]))
+        let d = ui.canvas.Pt.dist(c, near) / p.scale
+        if d > REACH && d < 60.0 { return true }
+    }
+    false
+}
+
+/// How far `p` is from the outline of a box.
+priv fn off_rim(r: ui.Rect, p: ui.canvas.Pt) -> f32 {
+    if contact(r, p, 400.0) is .Some(c) { ui.canvas.Pt.dist(c, p) } else { 9999.0 }
+}
+
+test "explain: lines and bolts meet the rims of any two boxes, also while these move" {
+    let sizes: Vec<(f32, f32)> = [(150.0, 58.0), (40.0, 160.0), (300.0, 24.0), (64.0, 64.0)]
+    for i in 0..sizes.len() {
+        for j in 0..sizes.len() {
+            for k in 0..48u64 {
+                // The second box circles the first while both shake.
+                let a = 6.2831855 * k.to_f32() / 48.0
+                let (jx, jy) = (5.0 * std.f32.sin(9.0 * a), 4.0 * std.f32.cos(7.0 * a))
+                let (s, z) = (sizes[i], sizes[j])
+                let one = ui.Rect.new(480.0 - s.0 * 0.5 + jx, 270.0 - s.1 * 0.5 + jy, s.0, s.1)
+                let two = ui.Rect.new(480.0 + 420.0 * std.f32.cos(a) - z.0 * 0.5 - jy, 270.0 + 420.0 * std.f32.sin(a) - z.1 * 0.5 + jx, z.0, z.1)
+                let ends = joint(body(one), body(two))
+                // A line through a corner's curve is up to 0.42 of the radius inside the square corner.
+                assert off_rim(one, ends[0]) < 2.6 && off_rim(two, ends[1]) < 2.6
+                let (flat_a, flat_b) = (joint(body(one, 0.0), body(two, 0.0)), wire(body(one), body(two)))
+                assert off_rim(one, flat_a[0]) < 0.05 && off_rim(two, flat_a[1]) < 0.05
+                assert off_rim(one, flat_b[0]) < 0.05 && off_rim(two, flat_b[flat_b.len() - 1]) < 0.05
+            }
+        }
+    }
+}
+
+test "explain: a bolt draws from rim to rim at every moment of its life" {
+    let (one, two) = (ui.Rect.new(140.0, 350.0, 170.0, 74.0), ui.Rect.new(650.0, 350.0, 170.0, 74.0))
+    let ends = joint(body(one), body(two))
+    assert ends[0].x == 310.0 && ends[1].x == 650.0 && ends[0].y == 387.0 && ends[1].y == 387.0
+    for strike in 0..40u64 {
+        let way = jagged(ends[0], ends[1], 6, 9, strike * 53 + 9, 0.3, strike.to_f32() * 0.07)
+        assert off_rim(one, way[0]) < 0.01 && off_rim(two, way[64]) < 0.01
+    }
+}
+
+test "explain: lines meet orbs, forms and solids where they stand now" {
+    let orb = Orb { x: 620.0, y: 265.0 }
+    let ends = joint(body(ui.Rect.new(110.0, 236.0, 150.0, 58.0)), orb.body())
+    assert (ui.canvas.Pt.dist(ends[1], pt(620.0, 265.0)) - 75.0).abs() < 0.2
+    let ball = Model.ball()
+    let small = ball.body(Solid { x: 400.0, y: 200.0, size: 40.0 }).left()
+    let big = ball.body(Solid { x: 400.0, y: 200.0, size: 80.0 }).left()
+    assert small.x < 380.0 && small.y == 200.0 && (400.0 - big.x) > 1.9 * (400.0 - small.x)
+    let f = Form.new([Figure.Crate { w: 90.0, h: 90.0, d: 90.0, edges: 0.5 }, Figure.Sheet { w: 210.0, h: 100.0 }], 300)
+    let still = Turn { yaw: 0.0, pitch: 0.0 }
+    let (crate, sheet) = (f.body(Stand { x: 650.0, y: 262.0, turn: still }).left(), f.body(Stand { x: 650.0, y: 262.0, turn: still, morph: 1.0 }).left())
+    assert (crate.x - 605.0).abs() < 8.0 && (sheet.x - 545.0).abs() < 8.0
+    assert spot(10.0, 20.0).left().x == 10.0 && spot(10.0, 20.0).toward(pt(99.0, 20.0)).x == 10.0
+}

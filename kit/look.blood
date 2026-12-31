@@ -1,0 +1,132 @@
+/// Explainer kit for Bloodshot: the look of the films. Units are points on a 960 x 540 page
+/// (1920 x 1080 pixels). Fills are opaque literals sampled from the finished films, because
+/// Bloodshot blends opacity in linear light and a copied alpha comes out far too bright.
+namespace explain
+
+/// The font slot every kit piece draws with.
+pub const MONO: u8 = 16u8
+/// Width of one character at 1 pt. Commit Mono is fixed pitch.
+pub const EM: f32 = 0.6
+
+/// Where `./film` puts this kit inside the engine clone (films run from the clone's root).
+pub const HOME: str = "src/examples/studies/explain"
+
+pub const BLACK: ui.Color = ui.Color.srgb(1u8, 1u8, 1u8, 1.0)
+pub const PAPER: ui.Color = ui.Color.srgb(237u8, 237u8, 237u8, 1.0)
+/// Rims, wires and other lines at rest.
+pub const MUTED: ui.Color = ui.Color.srgb(140u8, 142u8, 142u8, 1.0)
+/// Quiet words. Brighter than a rim so they still read on a room wall.
+pub const QUIET: ui.Color = ui.Color.srgb(162u8, 164u8, 164u8, 1.0)
+pub const FAINT: ui.Color = ui.Color.srgb(52u8, 52u8, 52u8, 1.0)
+pub const PANEL: ui.Color = ui.Color.srgb(10u8, 10u8, 10u8, 1.0)
+pub const BAR: ui.Color = ui.Color.srgb(23u8, 23u8, 23u8, 1.0)
+pub const AMBER: ui.Color = ui.Color.srgb(233u8, 174u8, 100u8, 1.0)
+/// Words to be wary of: a name that does not fit. Between `AMBER` and `PAPER`.
+pub const YELLOW: ui.Color = ui.Color.srgb(232u8, 197u8, 124u8, 1.0)
+pub const BLUE: ui.Color = ui.Color.srgb(92u8, 156u8, 245u8, 1.0)
+pub const GREEN: ui.Color = ui.Color.srgb(111u8, 207u8, 151u8, 1.0)
+pub const RED: ui.Color = ui.Color.srgb(240u8, 98u8, 92u8, 1.0)
+pub const ORANGE: ui.Color = ui.Color.srgb(236u8, 132u8, 58u8, 1.0)
+
+/// The three layers: `*_FILL` on the outside, `*_ROOM` behind a room's contents, `*_INK` for a dot.
+pub const APP_FILL: ui.Color = ui.Color.srgb(74u8, 97u8, 123u8, 1.0)
+pub const APP_ROOM: ui.Color = ui.Color.srgb(32u8, 48u8, 64u8, 1.0)
+pub const APP_INK: ui.Color = ui.Color.srgb(158u8, 206u8, 255u8, 1.0)
+pub const DOMAIN_FILL: ui.Color = ui.Color.srgb(30u8, 83u8, 52u8, 1.0)
+pub const DOMAIN_ROOM: ui.Color = ui.Color.srgb(14u8, 47u8, 28u8, 1.0)
+pub const DOMAIN_INK: ui.Color = ui.Color.srgb(70u8, 176u8, 112u8, 1.0)
+pub const INFRA_FILL: ui.Color = ui.Color.srgb(70u8, 70u8, 70u8, 1.0)
+pub const INFRA_ROOM: ui.Color = ui.Color.srgb(37u8, 37u8, 37u8, 1.0)
+pub const INFRA_INK: ui.Color = ui.Color.srgb(150u8, 150u8, 150u8, 1.0)
+
+/// What a mark means: gold to follow, blue for what is being said, yellow for odd, red for wrong, green for right, grey for an aside.
+@derive(Copy, Eq)
+pub enum Tone { Plain, Accent, Request, Error, Success, Warn, Quiet }
+
+pub fn Tone.ink(t: Tone) -> ui.Color {
+    match t {
+        Tone.Plain => PAPER
+        Tone.Accent => AMBER
+        Tone.Request => BLUE
+        Tone.Error => RED
+        Tone.Success => GREEN
+        Tone.Warn => YELLOW
+        Tone.Quiet => QUIET
+    }
+}
+
+/// Characters in `s` (not bytes): widths and columns count these.
+pub fn chars(s: str) -> f32 { bloodshot.utf8_codepoint_count(s).to_f32() }
+
+/// Width of `s` at `pt`.
+pub fn wide(s: str, pt: f32) -> f32 { chars(s) * EM * pt }
+
+/// Registers the kit's font. Put the result in `Scene.fonts`.
+pub fn fonts() -> Vec<bloodshot.FontSpec> needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let path = "$HOME/fonts/CommitMono-400-Regular.otf"
+    if !bloodshot.register_font_file(path, MONO) {
+        fail bloodshot.Error { kind: bloodshot.ErrorKind.Host, detail: "explain: cannot load $path" }
+    }
+    let em = bloodshot.exact_advance("0", 100.0, MONO) / 100.0
+    if (em - EM).abs() > 0.0005 {
+        fail bloodshot.Error { kind: bloodshot.ErrorKind.Host, detail: "explain: $path is $em em wide, expected $EM" }
+    }
+    [bloodshot.FontSpec { slot: MONO, spec: path }]
+}
+
+/// `glide` for a line that is being drawn: it sets off gently, gets on with it, and lands softly.
+pub fn draw_on(t: u64, at: u64, dur: u64) -> f32 {
+    let x = bloodshot.ramp(t, at, bloodshot.ms(dur))
+    // The curve is a Bezier through (0.45, 0) and (0.2, 1): find where it is above x.
+    let (lo, hi) = (0.0f32, 1.0f32)
+    for _i in 0..18 {
+        let u = (lo + hi) * 0.5
+        let w = 1.0 - u
+        if 3.0 * w * w * u * 0.45 + 3.0 * w * u * u * 0.2 + u * u * u < x { lo = u } else { hi = u }
+    }
+    if x <= 0.0 { 0.0 } else if x >= 1.0 { 1.0 } else { lo * lo * (3.0 - 2.0 * lo) }
+}
+
+/// `s` as typed so far, at `cps` characters a second from `at`. Fade it in over the first 150 ms.
+pub fn typed(s: str, t: u64, at: u64, cps: f32 = 18.0) -> str {
+    if t < at { return "" }
+    let n = ((t - at).to_f32() / 1_000_000_000.0 * cps).to_u64()
+    s[0..first(s, n)].clone()
+}
+
+/// The byte where character `n` of `s` starts, or its length.
+priv fn first(s: str, n: u64) -> u64 {
+    let end: u64 = 0
+    let seen: u64 = 0
+    while end < s.len && seen < n {
+        end += 1
+        while end < s.len && (s.byte(end) & 0xC0u8) == 0x80u8 { end += 1 }
+        seen += 1
+    }
+    end
+}
+
+/// A time that does not come. `glide` and `hit` stay 0 there.
+pub const NEVER: u64 = 1_000_000_000_000_000_000
+
+/// 0 to 1 over `dur` ms from `at`, easing out. For fades and small arrivals.
+pub fn show(t: u64, at: u64, dur: u64 = 300) -> f32 {
+    let u = 1.0 - bloodshot.ramp(t, at, bloodshot.ms(dur))
+    1.0 - u * u * u
+}
+
+/// `show` at `at`, gone again by `until` + 300 ms.
+pub fn during(t: u64, at: u64, until: u64) -> f32 {
+    show(t, at) * (1.0 - bloodshot.ramp(t, until, bloodshot.ms(300)))
+}
+
+/// 0 to 1 over `dur` ms from `at` with a soft start and landing. For draw-ons and travel.
+pub fn glide(t: u64, at: u64, dur: u64) -> f32 {
+    bloodshot.smoother(bloodshot.ramp(t, at, bloodshot.ms(dur)))
+}
+
+test "explain: typing stops between characters, never inside one" {
+    assert typed("a·b", bloodshot.ms(999), bloodshot.ms(1000)) == ""
+    assert typed("a·b", bloodshot.ms(1210), bloodshot.ms(1000), 10.0) == "a·"
+    assert typed("a·b", bloodshot.ms(9000), bloodshot.ms(1000)) == "a·b"
+}

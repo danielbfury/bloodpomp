@@ -1,0 +1,103 @@
+/// A short C# change: a service stops choosing its own payment provider and asks for one instead.
+namespace bloodshot.csharp_change
+
+/// Everything prepared once; `draw` only reads it.
+pub struct Film { priv code: explain.Code, priv feet: Vec<explain.Foot> }
+
+impl bloodshot.Painter for Film {
+    fn draw(film: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let page = explain.Pen {}
+        let style = v.style(ui.Style { bg: .Some(explain.BLACK) })
+        v.stack("root", ui.Box { style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            page.header(mut stage, mut v, "kit example", "a C# change")
+            page.tag(mut stage, mut v, "tag", "the code")
+            page.window(mut stage, mut v, "editor", ui.Rect.new(106.0, 92.0, 748.0, 350.0), "Checkout.cs")
+            page.code(mut stage, mut v, t, film.code)
+            page.footer(mut stage, mut v, t, film.feet)
+        }
+    }
+}
+
+priv const BEFORE: str = "public class Checkout
+{
+    private readonly StripeClient _stripe = new StripeClient();
+
+    public Receipt Pay(Order order)
+    {
+        var id = _stripe.Charge((long)(order.Total * 100m));
+        return new Receipt(order.Id, id);
+    }
+}"
+
+priv const ASKS: str = "public class Checkout(IPayment payment)
+{
+    public Receipt Pay(Order order)
+    {
+        var id = payment.Pay(order.Total);
+        return new Receipt(order.Id, id);
+    }
+}"
+
+priv const LOGS: str = "public class Checkout(IPayment payment, ILog log)
+{
+    public Receipt Pay(Order order)
+    {
+        var id = payment.Pay(order.Total);
+        log.Info($\"paid {order.Id}\"); // one line per payment
+        return new Receipt(order.Id, id);
+    }
+}"
+
+priv fn build_scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let ask = bloodshot.ms(5200)
+    let log = bloodshot.ms(9800)
+    let end = bloodshot.ms(14000)
+    let code = explain.Code.new(explain.CodeSpec {
+        lang: explain.Lang.CSharp
+        states: [BEFORE, ASKS, LOGS]
+        steps: [explain.Step { at: ask }, explain.Step { at: log }]
+        x: 139.0, y: 142.0, size: 14.0, row: 22.0, left: 107.0, right: 853.0, bottom: 442.0, open: bloodshot.ms(300)
+    })?
+    code.bar = true
+    code.light_on(bloodshot.ms(1600), ["new StripeClient"])?
+    code.underline(bloodshot.ms(1700), bloodshot.ms(3200), code.find(0, "new StripeClient()")?, explain.Tone.Error)
+    code.light_on(bloodshot.ms(3300), ["_stripe.Charge"])?
+    code.underline(bloodshot.ms(3400), bloodshot.ms(4900), code.find(0, "_stripe.Charge")?)
+    code.light(bloodshot.ms(4900), [])
+    code.light_on(ask + bloodshot.ms(1500), ["IPayment payment"])?
+    let asked = code.find(ask, "IPayment payment")?
+    code.underline(ask + bloodshot.ms(1500), log - bloodshot.ms(400), asked)
+    code.note(ask + bloodshot.ms(1900), log - bloodshot.ms(400), asked, ["any ", "IPayment", " will do"])
+    code.light(log - bloodshot.ms(400), [])
+
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("chooses its own")
+    seq.seek(ask)
+    let _ = seq.beat("asks for one")
+    seq.seek(log)
+    let _ = seq.beat("logs")
+    seq.seek(end)
+    bloodshot.Scene<Film> {
+        title: "C# change", duration_ns: end, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Film { code, feet: [
+            explain.Foot { at: 0, text: "Checkout picks Stripe itself" }
+            explain.Foot { at: ask, text: "Checkout asks for a payment · it never names Stripe" }
+        ] }
+        auto_glide: true, audio: [], fonts: explain.fonts()?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(build_scene()?, opts)
+        } catch {
+            e => { std.sys.Stdio.eprintln("csharp_change: ${e.detail}"); 1u8 }
+        }
+    }
+}

@@ -1,0 +1,586 @@
+/// Code that changes by word. Give it the code at each step as plain text: lines that stay keep their
+/// identity, a changed line keeps the words both versions share, and everything else fades.
+namespace explain
+
+@derive(Copy)
+pub enum Lang { Python, CSharp }
+
+@derive(Copy, Eq)
+pub enum Ink { Plain, Keyword, Type, Call, Number, Text, Comment }
+
+pub fn Ink.color(i: Ink) -> ui.Color {
+    match i {
+        Ink.Plain => PAPER
+        Ink.Keyword => ui.Color.srgb(196u8, 167u8, 231u8, 1.0)
+        Ink.Type => ui.Color.srgb(137u8, 205u8, 222u8, 1.0)
+        Ink.Call => AMBER
+        Ink.Number => ui.Color.srgb(240u8, 150u8, 70u8, 1.0)
+        Ink.Text => ui.Color.srgb(158u8, 206u8, 136u8, 1.0)
+        Ink.Comment => QUIET
+    }
+}
+
+/// One word or mark of a line, starting at character `col`.
+pub struct Word { pub col: u64, pub text: str, pub ink: Ink }
+
+priv fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv const PYTHON: str = " and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match None nonlocal not or pass raise return True False try type while with yield self "
+priv const CSHARP: str = " abstract as async await base bool break byte case catch char class const continue decimal default do double else enum false finally float for foreach get if in init int interface internal is lock long namespace new null object out override params private protected public readonly record ref required return sealed set short static string struct switch this throw true try using var virtual void when while with yield "
+
+priv fn Lang.keyword(l: Lang, w: str) -> bool {
+    let all = match l { Lang.Python => PYTHON, Lang.CSharp => CSHARP }
+    all.contains(" $w ")
+}
+
+/// Splits one line into colored words. Comments and strings stay whole.
+pub fn words(text: str, lang: Lang) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let i: u64 = 0
+    let col: u64 = 0
+    // The keyword before a name says what the name is: `class Order(`, `new Order(`.
+    let before: str = ""
+    while i < text.len {
+        let b = text.byte(i)
+        if b == ' ' { i += 1; col += 1; continue }
+        let from = i
+        let note = match lang { Lang.Python => b == '#', Lang.CSharp => b == '/' && i + 1 < text.len && text.byte(i + 1) == '/' }
+        let ink = Ink.Plain
+        if note {
+            i = text.len
+            ink = Ink.Comment
+        } else if b == '"' || (b == '\'' && lang is Lang.Python) {
+            i += 1
+            while i < text.len && text.byte(i) != b { i += 1 }
+            i = std.num.min<u64>(i + 1, text.len)
+            ink = Ink.Text
+        } else if is_word(b) {
+            while i < text.len && is_word(text.byte(i)) { i += 1 }
+            let w = text[from..i]
+            let names = before == "class" || before == "new" || before == "struct" || before == "record" || before == "interface" || before == "enum"
+            ink = if lang.keyword(w) {
+                Ink.Keyword
+            } else if b >= '0' && b <= '9' {
+                Ink.Number
+            } else if i < text.len && text.byte(i) == '(' && !names {
+                Ink.Call
+            } else if b >= 'A' && b <= 'Z' {
+                Ink.Type
+            } else {
+                Ink.Plain
+            }
+            before = w.clone()
+        } else {
+            i += 1
+            while i < text.len && (text.byte(i) & 0xC0u8) == 0x80u8 { i += 1 }
+        }
+        let piece = text[from..i].clone()
+        let n = bloodshot.utf8_codepoint_count(piece)
+        out.push(Word { col, text: move piece, ink })
+        col += n
+    }
+    out
+}
+
+/// The best in-order pairing of `a` old and `b` new items, where `score[i * b + j]` is what pairing
+/// them is worth (0: never).
+priv fn pairing(a: u64, b: u64, score: Vec<u64>) -> Vec<(u64, u64)> {
+    let w = b + 1
+    let best = Vec.filled<u64>((a + 1) * w, 0)
+    let i = a
+    while i > 0 {
+        i -= 1
+        let j = b
+        while j > 0 {
+            j -= 1
+            let skip = std.num.max<u64>(best[(i + 1) * w + j], best[i * w + j + 1])
+            let s = score[i * b + j]
+            best[i * w + j] = if s > 0 { std.num.max<u64>(skip, best[(i + 1) * w + j + 1] + s) } else { skip }
+        }
+    }
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a && j < b {
+        let s = score[i * b + j]
+        if s > 0 && best[i * w + j] == best[(i + 1) * w + j + 1] + s {
+            out.push((i, j)); i += 1; j += 1
+        } else if best[(i + 1) * w + j] >= best[i * w + j + 1] { i += 1 } else { j += 1 }
+    }
+    out
+}
+
+priv fn shared(old: Vec<Word>, new: Vec<Word>) -> Vec<(u64, u64)> {
+    let score: Vec<u64> = []
+    for i in 0..old.len() { for j in 0..new.len() { score.push(if old[i].text == new[j].text { 1 } else { 0 }) } }
+    pairing(old.len(), new.len(), score)
+}
+
+/// Pairs the lines of two neighboring states. Equal lines pair first; a line pairs with a changed
+/// version when at least half their words agree.
+priv fn matched(old: Vec<Vec<Word>>, new: Vec<Vec<Word>>) -> Vec<(u64, u64)> {
+    let score: Vec<u64> = []
+    for i in 0..old.len() {
+        for j in 0..new.len() {
+            let (a, b) = (old[i].len(), new[j].len())
+            let both = shared(old[i], new[j]).len()
+            score.push(if a == 0 && b == 0 { 1 } else if a + b == 0 || both * 4 < a + b { 0 } else if both == a && both == b { 40 } else { both * 20 / (a + b) + 5 })
+        }
+    }
+    pairing(old.len(), new.len(), score)
+}
+
+/// Text that lives in states `from..until`, with its place in each: the unit that is drawn.
+priv struct Run {
+    text: str
+    ink: Ink
+    from: u64
+    until: u64
+    /// Row and column in state `from + i`.
+    row: Vec<u64>
+    col: Vec<u64>
+    /// Row its line came from, and went to: a new or dropped word rides with the kept words around it.
+    came: u64
+    went: u64
+}
+
+/// How one state becomes the next, at `at`. `swap` replaces everything; otherwise lines and words
+/// that both states share stay. `plus` washes new lines green until they have been read.
+@derive(Copy)
+pub struct Step { pub at: u64, pub swap: bool = false, pub plus: bool = true }
+
+/// Where the code sits and what it says. (`x`, `y`) is column 0 of row 0's middle line.
+pub struct CodeSpec {
+    pub id: str = "code"
+    pub lang: Lang
+    pub states: Vec<str>
+    pub steps: Vec<Step> = []
+    pub x: f32
+    pub y: f32
+    pub size: f32 = 12.0
+    pub row: f32 = 17.0
+    /// The panel's inner edges, for row washes.
+    pub left: f32
+    pub right: f32
+    /// The window's bottom edge. `Code.new` fails if any state runs past it or past `right`.
+    pub bottom: f32
+    /// Rows rise in, one after another, from here. 0: they are there from the start.
+    pub open: u64 = 0
+}
+
+/// A stretch of code: `len` characters from `col` of `row`, in the state shown when it was found.
+@derive(Copy)
+pub struct Span { pub row: u64, pub col: u64, pub len: u64 }
+
+@derive(Copy)
+priv struct Wave { at: u64, until: u64, span: Span, tone: Tone }
+priv struct Note { at: u64, until: u64, span: Span, tone: Tone, text: Vec<str>, below: bool }
+priv struct Light { at: u64, rows: Vec<u64> }
+
+pub struct Code {
+    pub spec: CodeSpec
+    priv lines: Vec<Vec<str>>
+    priv runs: Vec<Run>
+    /// `kept[k][r]`: row `r` of state k has a counterpart in state k + 1. `had[k][r]`: in state k - 1.
+    priv kept: Vec<Vec<bool>>
+    priv had: Vec<Vec<bool>>
+    priv waves: Vec<Wave>
+    priv notes: Vec<Note>
+    priv lights: Vec<Light>
+    /// Show a gold bar in the gutter beside the first lit row.
+    pub bar: bool = false
+}
+
+/// Ink left on an unlit row. Opacity is linear, so this reads as about 40 % of a lit row.
+pub const DIM: f32 = 0.13
+
+pub fn Code.new(move spec: CodeSpec) -> Code fails { bloodshot.Error } {
+    if spec.states.len() != spec.steps.len() + 1 { fail wrong_code("${spec.states.len()} states need ${spec.states.len() - 1} steps, not ${spec.steps.len()}") }
+    let lines: Vec<Vec<str>> = []
+    let split: Vec<Vec<Vec<Word>>> = []
+    for s in 0..spec.states.len() {
+        let ls = split_lines(spec.states[s])
+        let ws: Vec<Vec<Word>> = []
+        for r in 0..ls.len() {
+            ws.push(words(ls[r], spec.lang))
+            if spec.x + wide(ls[r], spec.size) > spec.right { fail wrong_code("state $s, line ${r + 1} runs past `right`: ${ls[r]}") }
+        }
+        if spec.y + (ls.len().to_f32() - 0.4) * spec.row > spec.bottom { fail wrong_code("state $s has ${ls.len()} lines, too many above `bottom`: use a smaller size and row, or a taller window") }
+        lines.push(move ls)
+        split.push(move ws)
+        if s > 0 && spec.steps[s - 1].at <= (if s > 1 { spec.steps[s - 2].at } else { 0 }) { fail wrong_code("steps must be in time order") }
+    }
+    let runs: Vec<Run> = []
+    let kept: Vec<Vec<bool>> = []
+    let had: Vec<Vec<bool>> = []
+    // owner[row][word]: the run now showing that word.
+    let owner: Vec<Vec<u64>> = []
+    for s in 0..split.len() {
+        let now: Vec<Vec<u64>> = []
+        for r in 0..split[s].len() { now.push(Vec.filled<u64>(split[s][r].len(), NONE)) }
+        let came = Vec.filled<u64>(split[s].len(), NONE)
+        let stay = Vec.filled<bool>(if s > 0 { split[s - 1].len() } else { 0 }, false)
+        if s > 0 && !spec.steps[s - 1].swap {
+            let pairs = matched(split[s - 1], split[s])
+            for k in 0..pairs.len() {
+                let (o, n) = pairs[k]
+                came[n] = o
+                stay[o] = true
+                let same = shared(split[s - 1][o], split[s][n])
+                for q in 0..same.len() { now[n][same[q].1] = owner[o][same[q].0] }
+                for q in 0..owner[o].len() { runs[owner[o][q]].went = n }
+            }
+        }
+        // A new line starts beside the kept line above it, so the two never cross on the way.
+        let start: Vec<u64> = []
+        for r in 0..split[s].len() {
+            start.push(if came[r] != NONE { came[r] } else if r > 0 { start[r - 1] + 1 } else { 0 })
+        }
+        for r in 0..split[s].len() {
+            for k in 0..split[s][r].len() {
+                if now[r][k] == NONE {
+                    now[r][k] = runs.len()
+                    let w = split[s][r][k]
+                    runs.push(Run { text: w.text.clone(), ink: w.ink, from: s, until: s, row: [], col: [], came: start[r], went: r })
+                }
+                let i = now[r][k]
+                runs[i].until = s + 1
+                runs[i].row.push(r)
+                runs[i].col.push(split[s][r][k].col)
+                runs[i].went = r
+            }
+        }
+        let was: Vec<bool> = []
+        for r in 0..came.len() { was.push(came[r] != NONE) }
+        had.push(move was)
+        if s > 0 { kept.push(move stay) }
+        owner = move now
+    }
+    kept.push(Vec.filled<bool>(lines[lines.len() - 1].len(), true))
+    Code { spec, lines, runs: joined(runs), kept, had, waves: [], notes: [], lights: [] }
+}
+
+priv const NONE: u64 = 18_446_744_073_709_551_615u64
+
+priv fn wrong_code(detail: str) -> bloodshot.Error { bloodshot.Error { kind: bloodshot.ErrorKind.InvalidInput, detail: "code: $detail" } }
+
+priv fn split_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..s.len + 1 {
+        if i == s.len || s.byte(i) == '\n' { out.push(s[from..i].clone()); from = i + 1 }
+    }
+    // A final newline is not a row.
+    if out.len() > 1 && out[out.len() - 1].len == 0 { out.truncate(out.len() - 1) }
+    out
+}
+
+/// Joins neighbors that share ink and always move together, so a settled line is a few long runs.
+priv fn joined(runs: Vec<Run>) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for i in 0..runs.len() {
+        let r = runs[i]
+        let n = out.len()
+        if n > 0 && follows(out[n - 1], r) {
+            let end = out[n - 1].col[0] + bloodshot.utf8_codepoint_count(out[n - 1].text)
+            for _g in end..r.col[0] { out[n - 1].text.push(" ") }
+            out[n - 1].text.push(r.text)
+        } else {
+            out.push(Run { text: r.text.clone(), ink: r.ink, from: r.from, until: r.until, row: r.row.clone(), col: r.col.clone(), came: r.came, went: r.went })
+        }
+    }
+    out
+}
+
+priv fn follows(a: Run, b: Run) -> bool {
+    if a.ink != b.ink || a.from != b.from || a.until != b.until || a.went != b.went || a.came != b.came { return false }
+    let gap = a.col[0] + bloodshot.utf8_codepoint_count(a.text)
+    if b.col[0] < gap || b.col[0] > gap + 1 { return false }
+    for k in 0..a.col.len() {
+        if a.row[k] != b.row[k] || b.col[k] < a.col[k] || b.col[k] - a.col[k] != b.col[0] - a.col[0] { return false }
+    }
+    true
+}
+
+/// The byte where `part` first starts in `s`.
+priv fn place_of(s: str, part: str) -> Option<u64> { try { .Some(s.find(part)?) } catch { std.NotFound { .. } => .None } }
+
+pub fn Code.state_at(c: Code, t: u64) -> u64 {
+    let s: u64 = 0
+    for k in 0..c.spec.steps.len() { if t >= c.spec.steps[k].at { s = k + 1 } }
+    s
+}
+
+/// The first `needle` in the code shown at `t`. Write `before@@part` to find `before` followed by
+/// `part` and get only `part`: `class @@Order`. Fails if it is not there.
+pub fn Code.find(c: Code, t: u64, needle: str) -> Span fails { bloodshot.Error } {
+    let cut = place_of(needle, "@@")
+    let before = needle[0..cut ?? 0].clone()
+    let part = if cut is .Some(i) { needle[i + 2..needle.len].clone() } else { needle.clone() }
+    let whole = "$before$part"
+    let rows = c.lines[c.state_at(t)]
+    for r in 0..rows.len() {
+        if place_of(rows[r], whole) is .Some(i) {
+            let col = bloodshot.utf8_codepoint_count(rows[r][0..i + before.len])
+            return Span { row: r, col, len: bloodshot.utf8_codepoint_count(part) }
+        }
+    }
+    fail wrong_code("state ${c.state_at(t)} has no '$needle'")
+}
+
+/// From `at`, light these rows (of the state shown then) and dim the rest. No rows: light all.
+/// A step lights everything again until the next call. Calls may come in any order.
+pub fn Code.light(mut c: Code, at: u64, rows: Vec<u64>) {
+    c.lights.push(Light { at, rows: rows.clone() })
+    let i = c.lights.len() - 1
+    while i > 0 && c.lights[i - 1].at > at {
+        c.lights[i] = c.lights[i - 1].clone()
+        i -= 1
+        c.lights[i] = Light { at, rows: rows.clone() }
+    }
+}
+
+/// `light` for the rows that hold these needles.
+pub fn Code.light_on(mut c: Code, at: u64, needles: Vec<str>) fails { bloodshot.Error } {
+    let rows: Vec<u64> = []
+    for i in 0..needles.len() { rows.push(c.find(at, needles[i])?.row) }
+    c.light(at, rows)
+}
+
+/// A wavy underline that draws on from the left. It fades with its row.
+pub fn Code.underline(mut c: Code, at: u64, until: u64, span: Span, tone: Tone = Tone.Request) { c.waves.push(Wave { at, until, span, tone }) }
+
+/// A chip tied to `span` by a short leader: after the end of the row, or `below` it. Pieces of `text`
+/// alternate between plain and `tone`.
+pub fn Code.note(mut c: Code, at: u64, until: u64, span: Span, text: Vec<str>, tone: Tone = Tone.Accent, below: bool = false) {
+    c.notes.push(Note { at, until, span, tone, text: text.clone(), below })
+}
+
+priv fn holds(rows: Vec<u64>, r: u64) -> bool {
+    if rows.len() == 0 { return true }
+    for i in 0..rows.len() { if rows[i] == r { return true } }
+    false
+}
+
+/// How lit row `r` of the state shown is at `t`: 1 to `DIM`. `was` is how lit it was before the step.
+priv fn Code.lit(c: Code, t: u64, r: u64, was: f32 = 1.0) -> f32 {
+    let s = c.state_at(t)
+    let since: u64 = if s == 0 { 0 } else { c.spec.steps[s - 1].at }
+    let level = was + (1.0 - was) * glide(t, since, 300)
+    for i in 0..c.lights.len() {
+        let l = c.lights[i]
+        if l.at < since || t < l.at { continue }
+        let to = if holds(l.rows, r) { 1.0 } else { DIM }
+        level += (to - level) * glide(t, l.at, 300)
+    }
+    level
+}
+
+/// How lit row `r` of state `s` was when the step after it came.
+priv fn Code.left_at(c: Code, s: u64, r: u64) -> f32 { c.lit(c.spec.steps[s].at - 1, r) }
+
+/// 0 to 1: how far step `k` has moved the kept words.
+priv fn Code.moved(c: Code, t: u64, k: u64) -> f32 { bloodshot.spring_step(t, c.spec.steps[k].at + bloodshot.ms(60), 0.42) }
+
+priv fn Code.col_x(c: Code, col: f32) -> f32 { c.spec.x + col * EM * c.spec.size }
+priv fn Code.row_y(c: Code, row: f32) -> f32 { c.spec.y + row * c.spec.row }
+
+/// How far row `r` has risen in, 0 to 1.
+priv fn Code.opened(c: Code, t: u64, r: f32) -> f32 {
+    if c.spec.open == 0 { 1.0 } else { show(t, c.spec.open + (r * 30_000_000.0).to_u64(), 350) }
+}
+
+/// Draws everything: washes, words, underlines, the row bar and chips. Draw the window first.
+pub fn Pen.code(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, c: Code) {
+    if p.blank() { return }
+    p.washes(mut stage, mut v, t, c)
+    p.words(mut stage, mut v, t, c)
+    p.waves(mut v, t, c)
+    if c.bar { p.row_bar(mut stage, mut v, t, c) }
+    p.notes(mut stage, mut v, t, c)
+}
+
+/// Kept words slide to their new place, dropped words leave first, new words arrive last.
+priv fn Pen.words(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, c: Code) {
+    let now = c.state_at(t)
+    for i in 0..c.runs.len() {
+        let r = c.runs[i]
+        if now < r.from || now > r.until { continue }
+        let ends = r.until < c.lines.len()
+        let gone = if ends { bloodshot.ramp(t, c.spec.steps[r.until - 1].at, bloodshot.ms(140)) } else { 0.0 }
+        let here: f32 = 1.0
+        if r.from > 0 {
+            // In a morph, new words wait for the kept ones to make room.
+            let s = c.spec.steps[r.from - 1]
+            here = show(t, s.at + bloodshot.ms(if s.swap { 110 } else { 340 }), 280)
+        }
+        let col = r.col[0].to_f32()
+        let row = r.row[0].to_f32()
+        if r.from > 0 { row += (r.came.to_f32() - row) * (1.0 - c.moved(t, r.from - 1)) }
+        for k in 1..r.col.len() {
+            let u = c.moved(t, r.from + k - 1)
+            col += (r.col[k].to_f32() - r.col[k - 1].to_f32()) * u
+            row += (r.row[k].to_f32() - r.row[k - 1].to_f32()) * u
+        }
+        if ends { row += (r.went.to_f32() - r.row[r.row.len() - 1].to_f32()) * c.moved(t, r.until - 1) }
+        let k = if now < r.until { now - r.from } else { r.row.len() - 1 }
+        let open = c.opened(t, row)
+        let alpha = here * (1.0 - gone) * open * (if now >= r.until { c.left_at(r.until - 1, r.row[k]) } else if k > 0 { c.lit(t, r.row[k], c.left_at(now - 1, r.row[k - 1])) } else { c.lit(t, r.row[k]) })
+        let _ = p.faded(alpha).text(mut stage, mut v, "${c.spec.id}_$i", r.text, c.col_x(col), c.row_y(row) + 5.0 * (1.0 - open), c.spec.size, r.ink.color())
+    }
+}
+
+/// Red behind rows on their way out, green behind new rows until they are read.
+priv fn Pen.washes(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, c: Code) {
+    let s = c.state_at(t)
+    if s == 0 { return }
+    let step = c.spec.steps[s - 1]
+    let out = 1.0 - bloodshot.ramp(t, step.at, bloodshot.ms(220))
+    let add = if step.plus { glide(t, step.at + bloodshot.ms(200), 300) * (1.0 - bloodshot.ramp(t, step.at + bloodshot.ms(1500), bloodshot.ms(500))) } else { 0.0 }
+    for r in 0..c.kept[s - 1].len() {
+        if !c.kept[s - 1][r] && c.lines[s - 1][r].len > 0 { p.faded(out).wash(mut stage, mut v, "out$r", c, r, RED, "-") }
+    }
+    for r in 0..c.had[s].len() {
+        if !c.had[s][r] && c.lines[s][r].len > 0 { p.faded(add).wash(mut stage, mut v, "add$r", c, r, GREEN, "+") }
+    }
+}
+
+priv fn Pen.wash(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, c: Code, r: u64, ink: ui.Color, mark: str) {
+    let cy = c.row_y(r.to_f32())
+    let k = "${c.spec.id}_$key"
+    let row = ui.Rect.new(c.spec.left, cy - c.spec.row * 0.5, c.spec.right - c.spec.left, c.spec.row)
+    if p.alpha > 0.05 { p.box(mut stage, mut v, k, row, BoxLook { fill: bloodshot.with_alpha(ink, 0.022), width: 0.0, radius: 0.0 }) }
+    let _ = p.text(mut stage, mut v, "${k}_m", mark, c.spec.left + 6.0, cy, c.spec.size, bloodshot.with_alpha(ink, 0.9))
+}
+
+/// When a mark made at `at` starts to fade: at `until`, or in time to be gone at the next step.
+priv fn Code.ends(c: Code, at: u64, until: u64) -> u64 {
+    let s = c.state_at(at)
+    if s >= c.spec.steps.len() { return until }
+    std.num.min<u64>(until, std.num.max<u64>(c.spec.steps[s].at, bloodshot.ms(300)) - bloodshot.ms(300))
+}
+
+priv fn Pen.waves(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, c: Code) {
+    for i in 0..c.waves.len() {
+        let w = c.waves[i]
+        if t <= w.at || c.state_at(w.at) != c.state_at(t) { continue }
+        let q = p.faded((1.0 - bloodshot.ramp(t, c.ends(w.at, w.until), bloodshot.ms(300))) * c.lit(t, w.span.row))
+        let x = c.col_x(w.span.col.to_f32())
+        let width = w.span.len.to_f32() * EM * c.spec.size
+        let y = c.row_y(w.span.row.to_f32()) + c.spec.size * 0.62
+        let n = std.num.max<u64>((width / 2.6).to_u64(), 2)
+        let pts: Vec<ui.canvas.Pt> = []
+        for k in 0..n + 1 { pts.push(pt(x + width * k.to_f32() / n.to_f32(), y + (if k % 2 == 0 { 0.9 } else { -0.9 }))) }
+        q.line(mut v, "${c.spec.id}_wave$i", pts, LineLook { ink: w.tone.ink(), width: 1.0, round: true, drawn: glide(t, w.at, 450) })
+    }
+}
+
+priv fn Pen.row_bar(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, c: Code) {
+    let s = c.state_at(t)
+    let since: u64 = if s == 0 { 0 } else { c.spec.steps[s - 1].at }
+    let (row, alpha) = c.bar_at(t, since)
+    // One key per state, so a bar keeps its identity while it fades.
+    p.bar(mut stage, mut v, "${c.spec.id}_bar$s", c, row, alpha)
+    if s > 0 && t < since + bloodshot.ms(300) {
+        // The bar of the last state fades where it stood.
+        let (old, left) = c.bar_at(since - 1, if s == 1 { 0 } else { c.spec.steps[s - 2].at })
+        p.bar(mut stage, mut v, "${c.spec.id}_bar${s - 1}", c, old, left * (1.0 - glide(t, since, 300)))
+    }
+}
+
+priv fn Pen.bar(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, c: Code, row: f32, alpha: f32) {
+    p.faded(alpha).box(mut stage, mut v, key, ui.Rect.new(c.spec.left + 5.0, c.row_y(row) - 7.0, 3.0, 14.0), BoxLook { fill: AMBER, width: 0.0, radius: 1.5 })
+}
+
+/// The bar's row and opacity at `t`, from the lights since `since`.
+priv fn Code.bar_at(c: Code, t: u64, since: u64) -> (f32, f32) {
+    let row: f32 = 0.0
+    let alpha: f32 = 0.0
+    for i in 0..c.lights.len() {
+        let l = c.lights[i]
+        if l.at < since || t < l.at { continue }
+        let u = glide(t, l.at, 300)
+        if l.rows.len() == 0 { alpha *= 1.0 - u; continue }
+        let to = l.rows[0].to_f32()
+        row = if alpha <= 0.004 { to } else { row + (to - row) * u }
+        alpha += (1.0 - alpha) * u
+    }
+    (row, alpha)
+}
+
+priv fn Pen.notes(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64, c: Code) {
+    for i in 0..c.notes.len() {
+        let n = c.notes[i]
+        if t <= n.at || c.state_at(n.at) != c.state_at(t) { continue }
+        let left = 1.0 - bloodshot.ramp(t, c.ends(n.at, n.until), bloodshot.ms(200))
+        let lead = show(t, n.at, 320) * left
+        let q = p.faded(show(t, n.at + bloodshot.ms(160), 260) * left)
+        let size = std.num.min<f32>(c.spec.size, 12.0)
+        let w: f32 = 16.0
+        for k in 0..n.text.len() { w += wide(n.text[k], size) }
+        let h = size * 2.0
+        let cy = c.row_y(n.span.row.to_f32())
+        let line = c.lines[c.state_at(n.at)][n.span.row]
+        let mid = c.col_x(n.span.col.to_f32() + n.span.len.to_f32() * 0.5)
+        let a = if n.below { pt(mid, cy + c.spec.row * 0.55) } else { pt(c.col_x(chars(line)) + 4.0, cy) }
+        let b = if n.below { pt(a.x, a.y + 14.0) } else { pt(a.x + 20.0, a.y) }
+        let chip = if n.below { ui.Rect.new(b.x - w * 0.5, b.y, w, h) } else { ui.Rect.new(b.x, b.y - h * 0.5, w, h) }
+        let key = "${c.spec.id}_note$i"
+        p.faded(lead).line(mut v, "${key}_l", [a, b], LineLook { ink: n.tone.ink(), width: 1.0, drawn: lead })
+        q.box(mut stage, mut v, key, chip, BoxLook { fill: ui.Color.srgb(16u8, 16u8, 16u8, 1.0), rim: FAINT, radius: 5.0 })
+        let x = chip.x + 8.0
+        for k in 0..n.text.len() {
+            x = q.text(mut stage, mut v, "${key}_$k", n.text[k], x, chip.y + h * 0.5, size, if k % 2 == 0 { PAPER } else { n.tone.ink() })
+        }
+    }
+}
+
+priv fn demo(a: str, b: str, lang: Lang) -> Code fails { bloodshot.Error } {
+    Code.new(CodeSpec { lang, states: [a.clone(), b.clone()], steps: [Step { at: 1000 }], x: 0.0, y: 0.0, left: 0.0, right: 900.0, bottom: 100.0 })?
+}
+
+test "explain: a changed line keeps the words both versions share" {
+    let c = demo("class StripePayment(IPayment):\n    def pay(self): ...", "class WisePayment(IPayment):\n\n    def pay(self): ...", Lang.Python)?
+    let kept: u64 = 0
+    let moved = false
+    for i in 0..c.runs.len() {
+        let r = c.runs[i]
+        if r.text == "StripePayment" { assert r.until == 1 && r.ink == Ink.Type }
+        if r.text == "WisePayment" { assert r.from == 1 }
+        if r.from == 0 && r.until == 2 { kept += 1 }
+        if r.text == "def" { moved = r.row[0] == 1 && r.row[1] == 2 }
+    }
+    assert kept > 2 && moved
+}
+
+test "explain: an unlike line is replaced, not morphed" {
+    let c = demo("self.wise.login()", "return self.stripe.charge(int(amount * 100))", Lang.Python)?
+    assert !c.kept[0][0] && !c.had[1][0]
+}
+
+test "explain: C# names, types and calls" {
+    let w = words("public Order(OrderId id) => new Order(id, 5m); // « ok »", Lang.CSharp)
+    assert w[0].ink == Ink.Keyword && w[1].ink == Ink.Call && w[3].ink == Ink.Type
+    assert w[w.len() - 1].ink == Ink.Comment && w[w.len() - 1].text == "// « ok »"
+    let d = words("public readonly record struct ParcelId(Guid Value);", Lang.CSharp)
+    assert d[4].ink == Ink.Type
+}
+
+test "explain: lights may come in any order, and code that does not fit is refused" {
+    let c = demo("a\nb", "a\nb", Lang.Python)?
+    c.light(900, [1])
+    c.light(100, [0])
+    assert c.lights[0].at == 100 && c.lights[1].rows[0] == 1
+    let long = try { let _ = demo("1\n2\n3\n4\n5\n6\n7\n8", "x", Lang.Python)?; true } catch { _ => false }
+    assert !long
+}
+
+test "explain: find returns columns, and context picks one of several" {
+    let c = demo("enum State { Draft, Placed }", "x", Lang.CSharp)?
+    let s = c.find(0, "{ @@Draft")?
+    assert s.row == 0 && s.col == 13 && s.len == 5
+    let bad = try { let _ = c.find(0, "Paid")?; true } catch { _ => false }
+    assert !bad
+}

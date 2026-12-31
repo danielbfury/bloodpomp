@@ -1,0 +1,219 @@
+/// Pages of marks, words and data.
+namespace bloodshot.showroom
+
+pub fn notes(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let (ask, back) = (explain.Packet { at: ms(1500), ink: explain.PAPER }, explain.Packet { at: ms(3600), ink: explain.GREEN })
+    let (client, api) = (ui.Rect.new(110.0, 230.0, 150.0, 80.0), ui.Rect.new(575.0, 230.0, 170.0, 80.0))
+    let wire = explain.wire(explain.body(client), explain.body(api))
+    let home = explain.wire(explain.body(api), explain.body(client))
+    p.card(mut stage, mut v, "nt_client", explain.Card { rect: client, title: "" })
+    p.card(mut stage, mut v, "nt_api", explain.Card { rect: api, title: "" })
+    p.line(mut v, "nt_wire", wire)
+    p.packet(mut stage, mut v, "nt_ask", t, wire, ask, "GET /user")
+    p.packet(mut stage, mut v, "nt_back", t, home, back, "200")
+    let _ = p.text(mut stage, mut v, "nt_c", "client", 185.0, 258.0, 14.0, explain.PAPER, explain.Align.Center)
+    let _ = p.text(mut stage, mut v, "nt_a", "api", 660.0, 258.0, 14.0, explain.PAPER, explain.Align.Center)
+    p.saying(mut stage, mut v, "nt_s", t, [explain.Say { at: 0, text: "ready" }, explain.Say { at: ask.at, text: "waiting", ink: explain.BLUE }, explain.Say { at: back.lands(), text: "200 ok", ink: explain.GREEN }], 185.0, 283.0)
+    let work = explain.Spin { at: ask.lands(), done: back.at - ms(560) }
+    p.saying(mut stage, mut v, "nt_w", t, [explain.Say { at: 0, text: "listening" }, explain.Say { at: ask.lands(), text: "  reading", ink: explain.PAPER }, explain.Say { at: work.done, text: "  found", ink: explain.GREEN }], 660.0, 283.0)
+    if t >= work.at { p.spinner(mut v, "nt_m", t, 622.0, 283.0, work, 10.0) }
+    // A timer runs out around the api while it works.
+    p.faded(explain.during(t, ask.lands(), back.at)).hoop(mut v, "nt_ring", explain.Hoop { x: 780.0, y: 270.0, r: 13.0, ink: explain.AMBER, width: 1.6, drawn: 1.0 - bloodshot.ramp(t, ask.lands(), ms(2200)) })
+    p.callout(mut stage, mut v, "nt_1", explain.Callout { x: 185.0, y: 230.0, lines: [[explain.say("retries "), explain.say("3×", explain.AMBER)]] }, explain.during(t, ms(900), ms(7700)))
+    p.callout(mut stage, mut v, "nt_2", explain.Callout { x: 745.0, y: 310.0, dx: 26.0, dy: 24.0, chip: true, ink: explain.GREEN, lines: [[explain.say("cache hit", explain.GREEN), explain.say(" · 2 ms", explain.QUIET)]] }, explain.during(t, ms(4600), ms(7700)))
+    p.callout(mut stage, mut v, "nt_3", explain.Callout { x: 480.0, y: 400.0, dx: 24.0, dy: 0.0, ink: explain.QUIET, lines: [[explain.say("a ripple says ", explain.QUIET), explain.say("here")]] }, explain.during(t, ms(5200), ms(7700)))
+    for i in 0..3 {
+        let u = bloodshot.ramp(t, ms(5400 + 260 * i), ms(1300))
+        p.faded((1.0 - u) * (1.0 - u) * (if u > 0.0 { 1.0 } else { 0.0 })).hoop(mut v, "nt_h$i", explain.Hoop { x: 480.0, y: 400.0, r: 4.0 + 34.0 * explain.soft(u), ink: explain.AMBER })
+    }
+}
+
+pub fn wires(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let names = ["orders", "stock", "mail"]
+    let cut = explain.glide(t, ms(3500), 600)
+    let shop = ui.Rect.new(140.0, 240.0, 140.0, 60.0)
+    for i in 0..3 {
+        let y = 170.0 + 100.0 * i.to_f32()
+        let box = ui.Rect.new(620.0, y - 25.0, 140.0, 50.0)
+        let way = explain.wire(explain.body(shop), explain.body(box))
+        let on = explain.draw_on(t, ms(300 + 150 * i), 700)
+        if i == 1 {
+            p.snapped(mut v, "wr_w1", way, cut)
+            p.flow(mut v, "wr_f1", t, way, explain.BLUE, explain.show(t, ms(1200)) * (1.0 - explain.show(t, ms(3450), 80)))
+        } else {
+            p.line(mut v, "wr_w$i", way, explain.LineLook { drawn: on })
+            p.flow(mut v, "wr_f$i", t, way, explain.BLUE, explain.show(t, ms(1200)), 60.0, 55.0 + 45.0 * explain.glide(t, ms(3700), 500))
+        }
+        p.card(mut stage, mut v, "wr_c$i", explain.Card { rect: box, title: names[i].clone(), look: explain.BoxLook { fill: explain.PANEL, dashed: i == 1 && t >= ms(3500) } })
+    }
+    p.card(mut stage, mut v, "wr_shop", explain.Card { rect: shop, title: "shop" })
+    p.mouse(mut v, "wr_mouse", t, [(ms(1800), pt(780.0, 420.0)), (ms(3300), pt(700.0, 282.0)), (ms(5400), pt(800.0, 430.0))], [ms(3450)])
+}
+
+pub fn sample_code() -> explain.Code fails { bloodshot.Error } {
+    explain.Code.new(explain.CodeSpec {
+        id: "hv", lang: explain.Lang.Python, x: 250.0, y: 185.0, size: 14.0, row: 24.0, left: 216.0, right: 744.0, bottom: 420.0
+        states: ["def fetch_user(id: UserId) -> User:\n    return http.get(f\"/users/{id}\").pipe(\n        retry(exponential(100)),\n        timeout(seconds=2),\n    )\n\nuser = fetch_user(id)\nprint(user.name)"]
+    })?
+}
+
+pub fn Parts.reading(o: Parts, p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    p.window(mut stage, mut v, "hv_win", ui.Rect.new(215.0, 120.0, 530.0, 300.0), "user.py", explain.GREEN, true)
+    p.code(mut stage, mut v, t, o.code)
+    p.hover(mut stage, mut v, "hv_card", 309.0, 329.0, [explain.say("fetch_user", explain.GREEN), explain.say("(id: UserId) -> User")], ["Reads one user. Tries again,", "gives up after two seconds."], explain.during(t, ms(1000), ms(3100)), true)
+    let x = 330.0 + 100.0 * explain.glide(t, ms(4200), 1900)
+    p.loupe(mut stage, explain.Loupe { x, y: 233.0, w: 130.0 + 70.0 * explain.glide(t, ms(4700), 700), h: 96.0 - 44.0 * explain.glide(t, ms(4700), 700), up: explain.during(t, ms(3500), ms(6700)) })
+}
+
+pub fn checks(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let c = explain.Checklist { x: 110.0, y: 160.0, at: ms(300), items: [
+        explain.Check { name: "install dependencies", note: "1.8s", spin: explain.Spin { at: ms(900), done: ms(1700) } }
+        explain.Check { name: "typecheck", note: "4.2s", spin: explain.Spin { at: ms(1500), done: ms(2700) } }
+        explain.Check { name: "lint", note: "no changes", spin: explain.Spin { at: ms(1900), done: ms(1900), end: explain.End.Skip } }
+        explain.Check { name: "unit tests", note: "812 passed", spin: explain.Spin { at: ms(2100), done: ms(3900) } }
+        explain.Check { name: "end-to-end", note: "38s", spin: explain.Spin { at: ms(2500), done: ms(4600) } }
+    ] }
+    // Beside the card: paper that crosses words makes them hard to read.
+    p.confetti(mut stage, mut v, "ck_yes", t, explain.Confetti { x: 740.0, y: 430.0, at: c.done(), spread: 24.0 })
+    p.checklist(mut stage, mut v, "ck", t, c)
+}
+
+pub fn dials(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let left = 1.0 - bloodshot.ramp(t, ms(900), ms(5600))
+    let cpu = explain.track(t, 0.0, [(ms(700), 0.38), (ms(2600), 0.96), (ms(5000), 0.41)], 1100)
+    let drawn = explain.glide(t, ms(200), 700)
+    let a = explain.Gauge { x: 230.0, y: 205.0, size: 62.0, at: left, sweep: 360.0, drawn }
+    let b = explain.Gauge { x: 480.0, y: 205.0, size: 62.0, at: cpu, warn: 0.75, drawn }
+    p.dial(mut v, "dl_a", a)
+    p.dial(mut v, "dl_b", b)
+    let _ = p.number(mut stage, mut v, "dl_na", left * 10.0, explain.Num { x: 230.0, y: 200.0, size: 29.0, align: explain.Align.Center, after: "s", small: 0.55 })
+    let _ = p.number(mut stage, mut v, "dl_nb", cpu * 100.0, explain.Num { x: 480.0, y: 200.0, size: 29.0, align: explain.Align.Center, after: "%", small: 0.55, ink: if cpu > 0.75 { b.color() } else { explain.PAPER } })
+    let _ = p.text(mut stage, mut v, "dl_ta", "token expires", 230.0, 226.0, 9.0, explain.QUIET, explain.Align.Center)
+    let _ = p.text(mut stage, mut v, "dl_tb", "cpu", 480.0, 226.0, 9.0, explain.QUIET, explain.Align.Center)
+    let users = explain.track(t, 0.0, [(ms(600), 987.0), (ms(2600), 1383.0), (ms(4600), 12450.0)], 1300)
+    let _ = p.number(mut stage, mut v, "dl_n", users, explain.Num { x: 740.0, y: 190.0, size: 34.0, align: explain.Align.Center })
+    let _ = p.text(mut stage, mut v, "dl_t", "orders today", 740.0, 222.0, 12.0, explain.QUIET, explain.Align.Center)
+    let up = explain.track(t, 0.0, [(ms(800), 0.322), (ms(2800), 0.723), (ms(4800), 1.0)], 1200)
+    let _ = p.text(mut stage, mut v, "dl_u", "upload", 230.0, 368.0, 12.0, explain.QUIET)
+    let _ = p.number(mut stage, mut v, "dl_un", up * 100.0, explain.Num { x: 730.0, y: 366.0, size: 17.0, align: explain.Align.Right, after: "%", small: 0.7, decimals: 1 })
+    p.level(mut v, "dl_l", explain.Gauge { x: 230.0, y: 386.0, size: 500.0, at: up, ticks: 4, drawn, ink: bloodshot.mix_color(explain.BLUE, explain.GREEN, explain.show(t, ms(6000))) }, 6.0)
+}
+
+pub fn bars(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    p.bars(mut stage, mut v, "br", t, explain.Bars {
+        x: 270.0, y: 195.0, w: 380.0, most: 2000.0, unit: "ms", at: ms(400), change_at: ms(3200), sort_at: ms(4600)
+        series: [("before", explain.MUTED), ("after", explain.AMBER)]
+        rows: [
+            explain.Bar { name: "cold start", values: [1840.0, 1214.0] }, explain.Bar { name: "first paint", values: [960.0, 420.0] }
+            explain.Bar { name: "build", values: [1420.0, 1530.0] }, explain.Bar { name: "test suite", values: [1680.0, 610.0] }
+        ]
+    })
+}
+
+pub fn plot(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let (calm, bouncy): (Vec<(f32, f32)>, Vec<(f32, f32)>) = ([], [])
+    for i in 0..121 {
+        let x = i.to_f32() / 120.0 * 1.6
+        calm.push((x, 1.0 - (1.0 + 8.0 * x) * std.f32.exp(-8.0 * x)))
+        bouncy.push((x, 1.0 - std.f32.exp(-5.0 * x) * (std.f32.cos(9.0 * x) + 0.5556 * std.f32.sin(9.0 * x))))
+    }
+    let c = explain.Plot {
+        rect: ui.Rect.new(190.0, 160.0, 600.0, 240.0), x: (0.0, 1.6), y: (0.0, 1.25), ticks_x: 8, ticks_y: 5, decimals_y: 2, label: "position", x_label: "time (s)", at: ms(300)
+        curves: [explain.Curve { name: "calm", ink: explain.MUTED, points: calm, at: ms(900) }, explain.Curve { name: "bouncy", points: bouncy, at: ms(1500) }]
+    }
+    p.plot(mut stage, mut v, "pl", t, c, if t < ms(3000) { .None } else { .Some(0.1 + 1.35 * explain.glide(t, ms(3300), 3000)) }, explain.show(t, ms(3000)))
+}
+
+pub fn lanes(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    p.lanes(mut stage, mut v, "ln", t, explain.Lanes { x: 150.0, y: 205.0, w: 660.0, until: 10.0, row: 34.0, size: 12.0, at: ms(300), lanes: [
+        explain.Lane { name: "checkout", spans: [explain.Stretch { from: 0.4, to: 2.1, text: "clone" }] }
+        explain.Lane { name: "build", spans: [explain.Stretch { from: 2.1, to: 5.6, ink: explain.AMBER, text: "compile" }] }
+        explain.Lane { name: "test", spans: [explain.Stretch { from: 2.6, to: 4.4, ink: explain.GREEN, text: "unit" }, explain.Stretch { from: 5.6, to: 8.2, ink: explain.GREEN, text: "end to end" }] }
+        explain.Lane { name: "deploy", spans: [explain.Stretch { from: 8.2, to: 9.4, ink: explain.RED, text: "roll out" }] }
+    ] }, 10.0 * bloodshot.ramp(t, ms(900), ms(4300)))
+}
+
+pub fn terminal(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let quiet = explain.QUIET
+    p.terminal(mut stage, mut v, "tm", t, explain.Terminal { rect: ui.Rect.new(190.0, 145.0, 580.0, 250.0), title: "~/code/shop - zsh", prompt: "~/code/shop", size: 13.0, lines: [
+        explain.TermLine.Typed { at: ms(300), text: "npm test" }
+        explain.TermLine.Out { at: ms(1300), parts: [explain.say("")] }
+        explain.TermLine.Task { spin: explain.Spin { at: ms(1400), done: ms(2300) }, parts: [explain.say("orders "), explain.say("24 tests", quiet)] }
+        explain.TermLine.Task { spin: explain.Spin { at: ms(1600), done: ms(3000), end: explain.End.Bad }, parts: [explain.say("payments "), explain.say("8 tests", quiet)] }
+        explain.TermLine.Out { at: ms(3500), parts: [explain.say("    - await sleep(50)", explain.RED)] }
+        explain.TermLine.Out { at: ms(3700), parts: [explain.say("    + await settled()", explain.GREEN)] }
+        explain.TermLine.Task { spin: explain.Spin { at: ms(3900), done: ms(4900) }, parts: [explain.say("payments "), explain.say("8 tests", quiet)] }
+        explain.TermLine.Out { at: ms(5500), parts: [explain.say("32 pass", explain.GREEN), explain.say("  0 fail  [412ms]", quiet)] }
+        explain.TermLine.Out { at: ms(5550), parts: [explain.say("")] }
+        explain.TermLine.Typed { at: ms(5800), text: "git commit -am \"wait for the payment\"" }
+        explain.TermLine.Out { at: ms(7900), parts: [explain.say("[main 3f2a91c] "), explain.say("wait for the payment", quiet)] }
+        explain.TermLine.Out { at: ms(8050), parts: [explain.say(" 1 file changed, ", quiet), explain.say("1 insertion", explain.GREEN), explain.say(", ", quiet), explain.say("1 deletion", explain.RED)] }
+    ] })
+}
+
+pub fn files(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    p.changed_files(mut stage, mut v, "cf", t, explain.ChangedFiles { rect: ui.Rect.new(160.0, 160.0, 640.0, 200.0), title: "shop #518 - wait for the payment", size: 12.0, at: ms(600), light: [(ms(2800), 2), (ms(4600), explain.ALL_ROWS)], files: [
+        explain.FileRow { path: "src/payments/charge.ts", plus: 38, minus: 11 }
+        explain.FileRow { path: "src/payments/settled.ts", did: explain.Did.Added, plus: 54 }
+        explain.FileRow { path: "test/payments.test.ts", plus: 6, minus: 2 }
+        explain.FileRow { path: "src/util/sleep.ts", did: explain.Did.Deleted, minus: 17 }
+        explain.FileRow { path: "src/util/wait.ts", did: explain.Did.Renamed, plus: 3, minus: 3 }
+        explain.FileRow { path: "test/fixtures/payment.json", did: explain.Did.Added, plus: 212 }
+    ] })
+}
+
+pub fn tree(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    let rows: Vec<explain.TreeRow> = [
+        explain.TreeRow { depth: 0, key: "order" }
+        explain.TreeRow { depth: 1, key: "id", value: "\"o-518\"", ink: explain.GREEN }
+        explain.TreeRow { depth: 1, key: "customer", shut: [(0, true), (ms(1800), false)] }
+        explain.TreeRow { depth: 2, key: "name", value: "\"Ada\"", ink: explain.GREEN }
+        explain.TreeRow { depth: 2, key: "since", value: "2019", ink: explain.BLUE }
+        explain.TreeRow { depth: 1, key: "lines", shut: [(ms(3900), true)] }
+        explain.TreeRow { depth: 2, key: "0" }
+        explain.TreeRow { depth: 3, key: "sku", value: "\"mug\"", ink: explain.GREEN }
+        explain.TreeRow { depth: 3, key: "amount", value: "2", ink: explain.BLUE }
+        explain.TreeRow { depth: 1, key: "total", value: "24.00", ink: explain.BLUE }
+        explain.TreeRow { depth: 1, key: "paid", value: "true", ink: explain.AMBER }
+    ]
+    p.tree(mut stage, mut v, "tr", t, explain.Tree { x: 330.0, y: 140.0, size: 15.0, w: 330.0, rows, at: ms(400), light: [(ms(4800), 9)] })
+}
+
+pub fn chat(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    p.chat(mut stage, mut v, "ch", t, explain.Chat { rect: ui.Rect.new(310.0, 95.0, 340.0, 370.0), title: "Olive", size: 13.0, messages: [
+        explain.Message { at: ms(1500), who: "Olive", text: ["did the release go out?"] }
+        explain.Message { at: ms(3000), who: "me", me: true, text: ["yes, with the payment fix"] }
+        explain.Message { at: ms(4100), who: "me", me: true, text: ["it waits for the bank now"] }
+        explain.Message { at: ms(5700), who: "Olive", text: ["nice! so no more", "double charges?"] }
+        explain.Message { at: ms(7100), who: "me", me: true, text: ["none since noon"] }
+    ] })
+}
+
+pub fn sequence(p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    p.sequence(mut stage, mut v, "sq", t, explain.Sequence { x: 130.0, y: 95.0, w: 700.0, row: 46.0, size: 13.0, at: ms(300), names: ["browser", "shop", "bank"], calls: [
+        explain.Call { at: ms(1500), from: 0, to: 1, text: "place order" }
+        explain.Call { at: ms(2400), from: 1, to: 2, text: "charge 24.00", lost: true }
+        explain.Call { at: ms(3500), from: 1, to: 1, text: "wait, then try again", ink: explain.AMBER }
+        explain.Call { at: ms(4400), from: 1, to: 2, text: "charge 24.00, same key" }
+        explain.Call { at: ms(5300), from: 2, to: 1, text: "paid", ink: explain.GREEN, dashed: true }
+        explain.Call { at: ms(6200), from: 1, to: 0, text: "order o-518", ink: explain.GREEN, dashed: true }
+    ] })
+}
+
+pub fn subtitles() -> explain.Subtitles {
+    let text = ["An", "orb", "stands", "for", "something", "that", "thinks.", "It", "turns", "slowly", "while", "it", "waits,", "and", "answers", "with", "light."]
+    let words: Vec<explain.Spoken> = []
+    let at: u64 = 1500
+    for i in 0..text.len {
+        let long = 150 + 45 * text[i].len
+        words.push(explain.Spoken { text: text[i].clone(), from: ms(at), to: ms(at + long) })
+        at += long + (if text[i].byte(text[i].len - 1) == '.' { 350u64 } else { 30u64 })
+    }
+    explain.Subtitles.new(words, 30)
+}
+
+pub fn Parts.words(o: Parts, p: explain.Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, t: u64) {
+    p.orb(mut stage, mut v, "wd_orb", t, explain.Orb { x: 480.0, y: 205.0, r: 85.0, pulse: explain.hit(t, ms(6300)) })
+    p.name_line(mut stage, mut v, "wd_name", "The orb", "a shell of 720 dots in space", explain.during(t, ms(500), ms(7000)), 70.0, 330.0)
+    p.subtitles(mut stage, mut v, t, o.said)
+}

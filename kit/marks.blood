@@ -1,0 +1,360 @@
+/// Small marks that say how something goes: a spinner that ends in a check or a cross, a number that rolls,
+/// a gauge, a bar, a ring that runs out, and words that change in place.
+/// The motion is psychopomp's, whose pixels are half points here.
+namespace explain
+
+/// A value over time: `from`, then each step's value, reached `ms` after its time.
+/// `track(t, 0.0, [(ms(500), 40.0), (ms(2000), 100.0)])`. Steps must not overlap.
+pub fn track(t: u64, from: f32, steps: [(u64, f32)], ms: u64 = 900) -> f32 {
+    let x = from
+    for i in 0..steps.len { x += (steps[i].1 - x) * glide(t, steps[i].0, ms) }
+    x
+}
+
+/// How something ended. `Skip` is for what did not have to run.
+@derive(Copy, Eq)
+pub enum End { Good, Bad, Skip }
+
+/// It starts to turn at `at`; at `done` its tip leaves the ring and draws the mark. Before `at` it is a
+/// faint ring, so a list keeps its shape.
+@derive(Copy)
+pub struct Spin { pub at: u64 = 0, pub done: u64 = NEVER, pub end: End = End.Good, pub ink: ui.Color = AMBER }
+
+/// How long the mark takes to draw. Start what it causes at `Spin.drawn`.
+priv const DRAW: f32 = 0.46
+
+/// When the mark stands: a moment after `done`, because the tip leaves the ring at one place only.
+pub fn Spin.drawn(k: Spin) -> u64 {
+    if k.done >= NEVER { NEVER } else if k.end == End.Skip { k.done + bloodshot.ms(260) } else { k.at + ((leaves(since(k.done, k.at)) + DRAW) * 1_000_000_000.0).to_u64() }
+}
+
+/// Angle (degrees) and speed of the tip, `s` seconds after it starts.
+priv fn motor(s: f32) -> (f32, f32) {
+    let w: f32 = 8.215838
+    let e = std.f32.exp(-w * s)
+    (900.0 * (s - 2.0 / w + (s + 2.0 / w) * e), 900.0 * (1.0 - (1.0 + w * s) * e))
+}
+
+/// The first moment from `s` on when the tip passes the upper right, where a mark can begin.
+priv fn leaves(s: f32) -> f32 {
+    let from = std.num.max<f32>(s, 0.0)
+    let a = motor(from).0
+    let want = 45.0 + 360.0 * std.f32.ceil((a - 45.0) / 360.0)
+    let (lo, hi) = (from, from + 2.0)
+    for _i in 0..32 {
+        let mid = (lo + hi) * 0.5
+        if motor(mid).0 < want { lo = mid } else { hi = mid }
+    }
+    hi
+}
+
+/// A spinner and its mark, `size` across, about (`x`, `y`).
+pub fn Pen.spinner(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, x: f32, y: f32, k: Spin, size: f32 = 12.0) {
+    if p.blank() { return }
+    let sk = bloodshot.Sketch.new()
+    let q = p.moved(x, y).grown(size / 16.0, 0.0, 0.0)
+    let s = since(t, k.at)
+    let done = since(k.done, k.at)
+    let wait = if s < 0.0 { 1.0 } else { 1.0 - soft(s / 0.2) }
+    let skip = if k.done < NEVER && k.end == End.Skip { show(t, k.done, 260) } else { 0.0 }
+    if wait * (1.0 - skip) > 0.01 { q.ring_part(mut sk, 0.0, 6.2831855, 1.0, bloodshot.with_alpha(MUTED, 0.35 * wait * (1.0 - skip))) }
+    if skip > 0.0 { sk.line(q.point(-5.2 * skip, 0.0), q.point(5.2 * skip, 0.0), ui.canvas.StrokeStyle { width: 1.7 * q.scale, ink: q.ink(QUIET), caps: ui.CAP_ROUND }) }
+    let off = if k.done < NEVER && k.end != End.Skip { leaves(done) } else { 1.0e9 }
+    if s >= 0.0 && skip < 1.0 {
+        let on = std.num.min<f32>(s, off)
+        let (angle, speed) = motor(on)
+        let mark = s - off
+        let wake = std.num.min<f32>(170.0 * (1.0 - std.f32.exp(-speed / 400.0)), 250.0)
+        let there = soft(speed / 360.0) * (1.0 - skip)
+        let to = if k.end == End.Bad { RED } else { GREEN }
+        if mark < 0.0 {
+            q.tail(mut sk, angle, wake, there, k.ink)
+        } else {
+            let u = ui.clamp01(mark / DRAW)
+            // The tip keeps the speed it had on the ring and arrives at rest.
+            let way = mark_way(k.end)
+            let total = length(way.0) + length(way.1)
+            let go = std.num.min<f32>(speed * 0.0174533 * 6.5 * DRAW / total, 2.8)
+            let far = u * (go + u * (3.0 - 2.0 * go + u * (go - 2.0)))
+            let ink = bloodshot.mix_color(k.ink, to, soft(u / 0.6))
+            // A flash as it closes, that cools.
+            let cool = mark - DRAW
+            if cool > 0.0 { ink = bloodshot.mix_color(ink, WHITE, 0.75 * (1.0 - std.f32.exp(-cool / 0.04)) * (1.0 - ui.clamp01(cool / 1.3)) * (1.0 - ui.clamp01(cool / 1.3))) }
+            let left = 1.0 - ui.clamp01(far / 0.45)
+            if left > 0.0 { q.tail(mut sk, 45.0, wake * left, 1.0, ink) }
+            let one = length(way.0)
+            let trim = TURN * ui.clamp01((far - 0.45) / 0.25) / one
+            let st = ui.canvas.StrokeStyle { width: 1.7 * q.scale, ink: q.ink(ink), caps: ui.CAP_ROUND }
+            q.trail(mut sk, way.0, trim, ui.clamp01(far * total / one), st)
+            if way.1.len() > 1 && far * total > one { q.trail(mut sk, way.1, 0.0, ui.clamp01((far * total - one) / length(way.1)), st) }
+        }
+    }
+    paint(mut v, key, sk)
+}
+
+/// Length of the hook by which the tip leaves the ring.
+priv const TURN: f32 = 2.6
+
+/// The way of the tip, about the middle of a box 16 wide: the hook, the first arm, and a cross's second.
+priv fn mark_way(e: End) -> (Vec<ui.canvas.Pt>, Vec<ui.canvas.Pt>) {
+    let a = pt(4.596, -4.596)
+    let tip = if e == End.Bad { pt(3.6, -3.6) } else { pt(5.0, -3.5) }
+    let (b, c) = (pt(a.x + 0.6, a.y + 0.6), pt(tip.x + 0.39, tip.y - 0.42))
+    let one: Vec<ui.canvas.Pt> = []
+    for i in 0..9 {
+        let u = i.to_f32() / 8.0
+        let w = 1.0 - u
+        let (j, k, l, m) = (w * w * w, 3.0 * w * w * u, 3.0 * w * u * u, u * u * u)
+        one.push(pt(a.x * j + b.x * k + c.x * l + tip.x * m, a.y * j + b.y * k + c.y * l + tip.y * m))
+    }
+    if e == End.Bad {
+        one.push(pt(-3.6, 3.6))
+        return (one, [pt(-3.6, -3.6), pt(3.6, 3.6)])
+    }
+    one.push(pt(-1.5, 3.5))
+    one.push(pt(-5.0, 0.0))
+    (one, [])
+}
+
+priv fn Pen.trail(p: Pen, mut sk: bloodshot.Sketch, way: Vec<ui.canvas.Pt>, from: f32, to: f32, st: ui.canvas.StrokeStyle) {
+    if to <= from { return }
+    let q: Vec<ui.canvas.Pt> = []
+    for i in 0..way.len() { q.push(p.point(way[i].x, way[i].y)) }
+    sk.path(q, bloodshot.PathTrimOptions { fillet_radius: 0.0, start: from, end: to }, st)
+}
+
+/// The spinner's arc: bright at the tip, fading back over `wake` degrees.
+priv fn Pen.tail(p: Pen, mut sk: bloodshot.Sketch, angle: f32, wake: f32, a: f32, ink: ui.Color) {
+    let n: u64 = 20
+    for i in 0..n {
+        let (u, w) = (i.to_f32() / n.to_f32(), (i.to_f32() + 1.0) / n.to_f32())
+        p.ring_part(mut sk, (angle - 90.0 - wake * (1.0 - u)) * 0.0174533, (angle - 90.0 - wake * (1.0 - w)) * 0.0174533, 1.7, bloodshot.with_alpha(ink, a * w * w))
+    }
+}
+
+priv fn Pen.ring_part(p: Pen, mut sk: bloodshot.Sketch, from: f32, to: f32, width: f32, ink: ui.Color) {
+    sk.arc(bloodshot.ArcSpec { center: p.point(0.0, 0.0), radius: 6.5 * p.scale, start_rad: from, end_rad: to }, ui.canvas.StrokeStyle { width: width * p.scale, ink: p.ink(ink) })
+}
+
+/// How a number is written. (`x`, `y`) is its edge or middle, by `align`, at half its height.
+pub struct Num {
+    pub x: f32
+    pub y: f32
+    pub size: f32 = 24.0
+    pub align: Align = Align.Left
+    pub ink: ui.Color = PAPER
+    /// Words before and after it, quieter.
+    pub before: str = ""
+    pub after: str = ""
+    pub quiet: ui.Color = QUIET
+    /// Size of those words next to the digits.
+    pub small: f32 = 1.0
+    pub decimals: u64 = 0
+    /// 1,234 instead of 1234.
+    pub group: bool = true
+}
+
+/// One place of a number: a digit's wheel (4.3 is a third of the way from 4 to 5) or a sign.
+priv struct Place { wheel: f64, sign: str, wide: f32 }
+
+/// The places of `value`. It rests on whole digits and rolls through the last tenth before the next.
+priv fn places(value: f64, n: Num) -> Vec<Place> {
+    let unit: f64 = 1.0
+    for _i in 0..n.decimals { unit *= 10.0 }
+    let out: Vec<Place> = []
+    let x = value.abs() * unit
+    // Rest on the rounded value; roll across the boundary to the next.
+    let at = x - 0.5 + ROLL * 0.5
+    let base = std.f64.floor(at)
+    let u = std.num.min<f64>((at - base) / ROLL, 1.0).to_f32()
+    let whole = std.num.max<f64>(base, 0.0)
+    let part = if base < 0.0 { 0.0 } else { soft(u).to_f64() }
+    if value < -0.5 / unit { out.push(Place { wheel: 0.0, sign: "-", wide: 1.0 }) }
+    let count: u64 = 1
+    let top: f64 = 10.0
+    while whole + 1.0 >= top && count < 15 { top *= 10.0; count += 1 }
+    count = std.num.max<u64>(count, n.decimals + 1)
+    for i in 0..count {
+        let k = count - 1 - i
+        let u10: f64 = 1.0
+        for _j in 0..k { u10 *= 10.0 }
+        let turns = std.f64.floor(whole / u10)
+        let below = whole - turns * u10
+        if below >= u10 - 1.0 { turns += part }
+        // A leading place opens as the value reaches it.
+        let here = if k > n.decimals { ui.clamp01(turns.to_f32()) } else { 1.0 }
+        if here <= 0.0 { continue }
+        out.push(Place { wheel: turns - std.f64.floor(turns / 10.0) * 10.0, sign: "", wide: here })
+        if n.group && k > n.decimals && (k - n.decimals) % 3 == 0 { out.push(Place { wheel: 0.0, sign: ",", wide: here }) }
+        if n.decimals > 0 && k == n.decimals { out.push(Place { wheel: 0.0, sign: ".", wide: 1.0 }) }
+    }
+    out
+}
+
+/// Share of the way from one value to the next that a digit rolls through.
+priv const ROLL: f64 = 0.36
+
+/// Draws `value` with digits that roll as it changes: give it `track(..)`. `speed` is how fast the value
+/// moves, per second; past a few digits a second the wheels blur. `rolling` finds it for you.
+/// Returns the local x where it ends.
+pub fn Pen.number(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, value: f32, n: Num) -> f32 {
+    let all = places(value.to_f64(), n)
+    let one = EM * n.size
+    let small = n.size * n.small
+    let w = wide(n.before, small) + wide(n.after, small)
+    for i in 0..all.len() { w += one * all[i].wide }
+    let x = match n.align { Align.Left => n.x, Align.Center => n.x - w * 0.5, Align.Right => n.x - w }
+    if p.blank() { return x + w }
+    let low = n.y + 0.3 * (n.size - small)
+    x = p.text(mut stage, mut v, "${key}_a", n.before, x, low, small, n.quiet)
+    let row = n.size * 1.2
+    for i in 0..all.len() {
+        let c = all[i]
+        let q = p.faded(c.wide)
+        if c.sign.len > 0 {
+            let _ = q.text(mut stage, mut v, "${key}_s$i", c.sign, x, n.y, n.size, n.ink)
+        } else {
+            let base = std.f64.floor(c.wheel)
+            let u = (c.wheel - base).to_f32()
+            // Places are named from the right, so a new one at the left renames none.
+            let name = "${key}_d${all.len() - i}"
+            // A digit keeps its name while it rolls, so it is one thing that moves.
+            let g = q.cut(mut v, "${name}_w", ui.Rect.new(x - 1.0, n.y - row * 0.5, one * c.wide + 2.0, row))
+            for k in 0..2 {
+                let off = k.to_f32() - u
+                let _ = g.pen.faded(1.0 - soft((off.abs() - 0.3) / 0.65)).text(mut stage, mut v, "${name}_${digit(base + k.to_f64())}", digit(base + k.to_f64()), x, n.y + off * row, n.size, n.ink)
+            }
+            (move g).close(mut v)
+        }
+        x += one * c.wide
+    }
+    p.text(mut stage, mut v, "${key}_z", n.after, x, low, small, n.quiet)
+}
+
+priv fn digit(d: f64) -> str {
+    let k = (d - std.f64.floor(d / 10.0) * 10.0 + 0.5).to_u64() % 10
+    "0123456789"[k..k + 1].clone()
+}
+
+/// A dial or a bar for one value. `at` is 0 to 1.
+pub struct Gauge {
+    pub at: f32
+    /// Middle of a dial; left end of a bar.
+    pub x: f32
+    pub y: f32
+    /// Radius of a dial; length of a bar.
+    pub size: f32 = 42.0
+    pub ink: ui.Color = AMBER
+    /// Below 1, the last part of the scale (`warn` to 1) turns the ink to yellow and then red.
+    pub warn: f32 = 1.0
+    /// How far around a dial goes, in degrees: 360 for a countdown, 270 for a level.
+    pub sweep: f32 = 270.0
+    pub ticks: u64 = 8
+    /// 0 to 1: draws the scale on.
+    pub drawn: f32 = 1.0
+}
+
+pub fn Gauge.color(g: Gauge) -> ui.Color {
+    if g.warn >= 1.0 { return g.ink }
+    let u = (g.at - g.warn) / (1.0 - g.warn)
+    if u <= 0.0 { bloodshot.mix_color(g.ink, YELLOW, soft((g.at - g.warn + 0.12) / 0.12)) } else { bloodshot.mix_color(YELLOW, RED, soft(u / 0.45)) }
+}
+
+/// A dial: a track, ticks around it, an arc up to the value and a bright head. Put a `number` in it.
+pub fn Pen.dial(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, g: Gauge) {
+    if p.blank() || g.drawn <= 0.0 { return }
+    let open = g.sweep < 359.9
+    let start = if open { 1.5707964 + (360.0 - g.sweep) * 0.5 * 0.0174533 } else { -1.5707964 }
+    let all = g.sweep * 0.0174533
+    let c = p.point(g.x, g.y)
+    let (r, w) = (g.size * p.scale, 0.093 * g.size * p.scale)
+    let sk = bloodshot.Sketch.new()
+    let caps = if open { ui.CAP_ROUND } else { 0u32 }
+    sk.arc(bloodshot.ArcSpec { center: c, radius: r, start_rad: start, end_rad: start + all * g.drawn }, ui.canvas.StrokeStyle { width: w, ink: p.ink(TRACK), caps })
+    let ink = g.color()
+    let at = std.num.min<f32>(ui.clamp01(g.at), g.drawn)
+    for i in 0..g.ticks + (if open { 1u64 } else { 0u64 }) {
+        let u = i.to_f32() / g.ticks.to_f32()
+        if u > g.drawn { continue }
+        let a = start + all * u
+        let (cx, sy) = (std.f32.cos(a), std.f32.sin(a))
+        sk.line(ui.canvas.Pt.new(c.x + cx * r * 1.16, c.y + sy * r * 1.16), ui.canvas.Pt.new(c.x + cx * r * 1.21, c.y + sy * r * 1.21), ui.canvas.StrokeStyle { width: 0.9 * p.scale, ink: p.ink(if u <= at + 0.001 && at > 0.0 { ink } else { bloodshot.with_alpha(MUTED, 0.4) }) })
+    }
+    if at > 0.001 {
+        sk.arc(bloodshot.ArcSpec { center: c, radius: r, start_rad: start, end_rad: start + all * at }, ui.canvas.StrokeStyle { width: w, ink: p.ink(ink), caps: ui.CAP_ROUND })
+        let a = start + all * at
+        let k = soft(at * all * g.size / 4.0) * w * 0.62
+        sk.arc(bloodshot.ArcSpec { center: ui.canvas.Pt.new(c.x + std.f32.cos(a) * r, c.y + std.f32.sin(a) * r), radius: k * 0.5 }, ui.canvas.StrokeStyle { width: k, ink: p.ink(bloodshot.mix_color(ink, WHITE, 0.45)) })
+    }
+    paint(mut v, key, sk)
+}
+
+pub const TRACK: ui.Color = ui.Color.srgb(38u8, 40u8, 44u8, 1.0)
+
+/// A bar that fills from the left, `thick` high, with ticks under it.
+pub fn Pen.level(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, g: Gauge, thick: f32 = 4.0) {
+    if p.blank() || g.drawn <= 0.0 { return }
+    let sk = bloodshot.Sketch.new()
+    let h = thick * 0.5
+    let put = ui.canvas.StrokeStyle { width: thick * p.scale, ink: p.ink(TRACK), caps: ui.CAP_ROUND }
+    sk.line(p.point(g.x + h, g.y), p.point(g.x + h + (g.size - thick) * g.drawn, g.y), put)
+    for i in 0..(if g.ticks > 0 { g.ticks + 1 } else { 0u64 }) {
+        let u = i.to_f32() / g.ticks.to_f32()
+        if u <= g.drawn { sk.line(p.point(g.x + h + (g.size - thick) * u, g.y + h + 2.5), p.point(g.x + h + (g.size - thick) * u, g.y + h + 4.5), ui.canvas.StrokeStyle { width: 0.8 * p.scale, ink: p.ink(bloodshot.with_alpha(MUTED, 0.6)) }) }
+    }
+    let at = std.num.min<f32>(ui.clamp01(g.at), g.drawn)
+    if at > 0.001 { sk.line(p.point(g.x + h, g.y), p.point(g.x + h + (g.size - thick) * at, g.y), ui.canvas.StrokeStyle { ink: p.ink(g.color()), ..put }) }
+    paint(mut v, key, sk)
+}
+
+/// A thin circle that is drawn, turns, or runs out: around a card that waits, or as a ripple that grows.
+@derive(Copy)
+pub struct Hoop { pub x: f32, pub y: f32, pub r: f32, pub ink: ui.Color = MUTED, pub width: f32 = 1.0, pub drawn: f32 = 1.0, pub turn: f32 = 0.0, pub arrow: bool = false }
+
+pub fn Pen.hoop(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, h: Hoop) {
+    if p.blank() || h.drawn <= 0.001 || h.r <= 0.0 { return }
+    let pts: Vec<ui.canvas.Pt> = []
+    for i in 0..61 {
+        let a = -1.5707964 + h.turn + 6.2831855 * ui.clamp01(h.drawn) * i.to_f32() / 60.0
+        pts.push(pt(h.x + h.r * std.f32.cos(a), h.y + h.r * std.f32.sin(a)))
+    }
+    p.line(mut v, key, pts, LineLook { ink: h.ink, width: h.width, arrow: h.arrow, round: h.drawn < 1.0 })
+}
+
+/// Words that change in place: the old line leaves upward as the new one comes up from below. For a card's
+/// status: `ready`, then `sent`, then `200 ok`.
+pub struct Say { pub at: u64, pub text: str, pub ink: ui.Color = QUIET }
+
+pub fn Pen.saying(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, lines: Vec<Say>, x: f32, y: f32, size: f32 = 10.5, align: Align = Align.Center) {
+    for i in 0..lines.len() {
+        if t < lines[i].at { break }
+        let next = if i + 1 < lines.len() { lines[i + 1].at } else { NEVER }
+        let gone = glide(t, next, 220)
+        if gone >= 1.0 { continue }
+        let come = if lines[i].at == 0 { 1.0 } else { glide(t, lines[i].at + bloodshot.ms(if i == 0 { 0 } else { 110 }), 260) }
+        let _ = p.faded(come * (1.0 - gone)).text(mut stage, mut v, "$key$i", lines[i].text, x, y + size * 0.55 * ((1.0 - come) - gone), size, lines[i].ink, align)
+    }
+}
+
+test "explain: a mark stands within a turn of the ring after its time" {
+    let k = Spin { at: bloodshot.ms(100), done: bloodshot.ms(1500) }
+    let late = k.drawn() - k.done
+    assert late >= bloodshot.ms(460) && late < bloodshot.ms(900)
+    assert Spin {}.drawn() == NEVER
+}
+
+test "explain: a number rests on whole digits and opens a place only when it needs one" {
+    let n = Num { x: 0.0, y: 0.0 }
+    let a = places(999.0, n)
+    let b = places(1000.0, n)
+    assert a.len() == 3 && a[0].wheel == 9.0 && b.len() == 5 && b[1].sign == "," && b[0].wide == 1.0
+    let c = places(12.3, Num { x: 0.0, y: 0.0, decimals: 1 })
+    assert c.len() == 4 && c[2].sign == "." && c[3].wheel == 3.0
+    let zero = places(0.0, n)
+    assert zero.len() == 1 && zero[0].wheel == 0.0
+}
+
+test "explain: a track holds each value until the next step" {
+    let steps: [(u64, f32); 2] = [(bloodshot.ms(1000), 10.0), (bloodshot.ms(3000), 4.0)]
+    assert track(0, 2.0, steps) == 2.0 && track(bloodshot.ms(2500), 2.0, steps) == 10.0 && track(bloodshot.ms(9000), 2.0, steps) == 4.0
+}

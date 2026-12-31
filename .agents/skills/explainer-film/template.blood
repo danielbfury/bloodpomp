@@ -1,0 +1,60 @@
+/// FILM_NAME: one line on what the viewer should understand by the end.
+namespace bloodshot.FILM_NAME
+
+/// Everything prepared once; `draw` only reads it.
+pub struct Film { priv code: explain.Code, priv feet: Vec<explain.Foot> }
+
+impl bloodshot.Painter for Film {
+    fn draw(film: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let page = explain.Pen {}
+        let style = v.style(ui.Style { bg: .Some(explain.BLACK) })
+        v.stack("root", ui.Box { style, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            page.header(mut stage, mut v, "topic", "title")
+            page.tag(mut stage, mut v, "tag", "scene")
+            page.window(mut stage, mut v, "editor", ui.Rect.new(106.0, 92.0, 748.0, 200.0), "File.cs")
+            page.code(mut stage, mut v, t, film.code)
+            page.footer(mut stage, mut v, t, film.feet)
+        }
+    }
+}
+
+priv fn build_scene() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let change = bloodshot.ms(2500)
+    let code = explain.Code.new(explain.CodeSpec {
+        lang: explain.Lang.CSharp
+        states: ["var payment = new StripePayment(client);", "var payment = new PayPalPayment(client);"]
+        steps: [explain.Step { at: change }]
+        x: 139.0, y: 142.0, left: 107.0, right: 853.0, bottom: 292.0
+    })?
+    code.underline(bloodshot.ms(800), bloodshot.ms(2200), code.find(0, "StripePayment")?)
+
+    // With narration: let voice = explain.Voice.load("FILM_NAME")?, voice.place("clip", at)?, take
+    // every time from voice.at("clip", "phrase")?, then let sound = explain.Sound.new(),
+    // sound.say(voice), sound.cue(explain.Cue.Click, change), and audio: sound.clips below.
+
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("before")
+    seq.seek(change)
+    let _ = seq.beat("after")
+    seq.seek(bloodshot.ms(6000))
+    bloodshot.Scene<Film> {
+        title: "FILM_NAME", duration_ns: seq.now(), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec.hd1080p60()
+        rig: Film { code, feet: [explain.Foot { at: 0, text: "one line that says what to look at" }] }
+        auto_glide: true, audio: [], fonts: explain.fonts()?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let .Some(opts) = params.finish()? else { return 0u8 }
+            bloodshot.run_scene_cli(build_scene()?, opts)
+        } catch {
+            e => { std.sys.Stdio.eprintln("FILM_NAME: ${e.detail}"); 1u8 }
+        }
+    }
+}

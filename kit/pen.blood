@@ -1,0 +1,338 @@
+/// The pen: one place, scale and opacity that every kit piece draws through, so the same code draws
+/// a diagram, a room deep inside it, and a page that never moves.
+namespace explain
+
+/// Maps local points to the page. `Pen {}` is the page itself.
+@derive(Copy)
+pub struct Pen {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub alpha: f32 = 1.0
+    /// True while the camera pans: pieces may then leave the page without a verifier finding.
+    pub moving: bool = false
+    /// Which plane of the world this is: light passes only between things on the same one.
+    pub depth: f32 = -1.0
+    /// Opacity of the layer the camera opened for this pen; `alpha` leaves it out.
+    pub group: f32 = 1.0
+    /// Not 0 while a zoom holds the drawing at a size between two rests: words drawn at another size
+    /// are other words to the engine.
+    pub held: u64 = 0
+}
+
+pub fn Pen.faded(p: Pen, alpha: f32) -> Pen { Pen { alpha: p.alpha * alpha, ..p } }
+/// The same pen, moved by local points.
+pub fn Pen.moved(p: Pen, dx: f32, dy: f32) -> Pen { Pen { x: p.x + dx * p.scale, y: p.y + dy * p.scale, ..p } }
+/// The same pen, `scale` larger about the local point (`cx`, `cy`).
+pub fn Pen.grown(p: Pen, scale: f32, cx: f32, cy: f32) -> Pen {
+    let q = p.moved(cx * (1.0 - scale), cy * (1.0 - scale))
+    Pen { scale: p.scale * scale, ..q }
+}
+pub fn Pen.point(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x + x * p.scale, p.y + y * p.scale) }
+pub fn Pen.rect(p: Pen, r: ui.Rect) -> ui.Rect { ui.Rect.new(p.x + r.x * p.scale, p.y + r.y * p.scale, r.w * p.scale, r.h * p.scale) }
+pub fn Pen.ink(p: Pen, c: ui.Color) -> ui.Color { bloodshot.with_alpha(c, c.a * p.alpha) }
+/// Too faint to draw.
+pub fn Pen.blank(p: Pen) -> bool { p.alpha <= 0.004 || p.scale <= 0.001 }
+
+/// Worth drawing at all. A moving picture keeps what is past the edge: dropping it would look like a cut to
+/// `verify`.
+priv fn Pen.sees(p: Pen, r: ui.Rect) -> bool { on_page(r) || (p.moving && r.w < 4000.0 && r.h < 4000.0) }
+pub fn on_page(r: ui.Rect) -> bool { r.x < 960.0 && r.y < 540.0 && r.x + r.w > 0.0 && r.y + r.h > 0.0 }
+priv fn is_space(s: str) -> bool {
+    for i in 0..s.len { if s.byte(i) != ' ' { return false } }
+    true
+}
+
+/// Makes `verify` fail (an off-page box named `lost_<key>`) when a piece could not draw everything.
+pub fn lost(mut v: ui.View<bloodshot.PreviewMsg>, key: str) {
+    let _ = bloodshot.draw_panel(mut v, "lost_$key", ui.Rect.new(1200.0, 10.0, 40.0, 40.0), bloodshot.PanelSpec { fill: RED })
+}
+
+pub enum Align { Left, Center, Right }
+
+/// One line of text whose middle is at height `cy`. Returns the local x where it ends.
+pub fn Pen.text(
+    p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>,
+    key: str, s: str, x: f32, cy: f32, pt: f32, ink: ui.Color, align: Align = Align.Left,
+) -> f32 {
+    let w = wide(s, pt)
+    let left = match align { Align.Left => x, Align.Center => x - w * 0.5, Align.Right => x - w }
+    let size = pt * p.scale
+    let at = p.point(left, cy)
+    let box = ui.Rect.new(at.x, at.y - bloodshot.line_height(size) * 0.5, w * p.scale, bloodshot.line_height(size))
+    if p.blank() || ink.a * p.alpha <= 0.004 || s.len == 0 || size < 0.5 || size > 400.0 || is_space(s) || !p.sees(box) { return left + w }
+    let bleed = p.moving
+    if bleed { stage.bleed_begin(v) }
+    let name = if p.held == 0 { key.clone() } else { "${key}_at${p.held}" }
+    bloodshot.draw_text(mut v, mut stage, name, s, bloodshot.TextSpec { x: box.x, y: box.y, size_pt: size, face: MONO, ink: p.ink(ink) })
+    if bleed { stage.bleed_end(v) }
+    left + w
+}
+
+/// A box: a filled panel with a rim. Packets light it where they leave and land (`kit/light.blood`). `drawn` below 1 draws the rim on, clockwise from the middle of the top.
+@derive(Copy)
+pub struct BoxLook {
+    pub fill: ui.Color = ui.Color.clear()
+    pub rim: ui.Color = MUTED
+    pub width: f32 = 1.0
+    pub radius: f32 = 6.0
+    pub dashed: bool = false
+    pub drawn: f32 = 1.0
+    /// 0 to 1: lifts the rim and lets it glow, to say "this one". Animate it with `hit`.
+    pub glow: f32 = 0.0
+}
+
+pub fn Pen.box(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, r: ui.Rect, want: BoxLook = BoxLook {}) {
+    let look = BoxLook { rim: bloodshot.with_alpha(bloodshot.mix_color(want.rim, ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0.5 * want.glow), want.rim.a), ..want }
+    let q = p.rect(r)
+    if p.blank() || !p.sees(q) { return }
+    let plain = !look.dashed && look.drawn >= 1.0
+    let radius = look.radius * p.scale
+    if plain || look.fill.a > 0.0 {
+        let style = v.style(ui.Style {
+            radius, bg: .Some(p.ink(look.fill))
+            border_w: if plain { look.width * p.scale } else { 0.0 }
+            border: if plain { .Some(p.ink(look.rim)) } else { .None }
+        })
+        let g = if p.moving {
+            stage.place_bleed(mut v, "${key}_at", q.x, q.y, q.w, q.h)
+        } else {
+            bloodshot.place(mut v, "${key}_at", q.x, q.y, q.w, q.h)
+        }
+        let body = v.open_stack(key, ui.Box { style, w: ui.Sizing.Fixed { pt: q.w }, h: ui.Sizing.Fixed { pt: q.h } })
+        v.end(move body)
+        v.end(move g)
+    }
+    if !plain && look.drawn > 0.0 {
+        p.line(mut v, "${key}_rim", outline(r, look.radius), LineLook { ink: look.rim, width: look.width, dashed: look.dashed, drawn: look.drawn })
+    }
+    if look.glow > 0.01 { p.shine(mut v, "${key}_glow", q, look) }
+    if look.width > 0.0 && look.rim.a > 0.0 { p.catch_light(mut stage, mut v, q, look) }
+}
+
+/// The rounded outline of `r` as a closed run of points.
+pub fn outline(r: ui.Rect, radius: f32) -> Vec<ui.canvas.Pt> {
+    let k = std.num.min<f32>(radius, std.num.min<f32>(r.w, r.h) * 0.5)
+    let out: Vec<ui.canvas.Pt> = []
+    let turn: f32 = 1.5707964
+    let mids: [(f32, f32); 4] = [(r.x + r.w - k, r.y + k), (r.x + r.w - k, r.y + r.h - k), (r.x + k, r.y + r.h - k), (r.x + k, r.y + k)]
+    let top = ui.canvas.Pt.new(r.x + r.w * 0.5, r.y)
+    out.push(top)
+    for c in 0..4 {
+        for i in 0..7 {
+            let a = turn * (c.to_f32() - 1.0 + i.to_f32() / 6.0)
+            out.push(ui.canvas.Pt.new(mids[c].0 + k * std.f32.cos(a), mids[c].1 + k * std.f32.sin(a)))
+        }
+    }
+    out.push(top)
+    out
+}
+
+/// Strokes one canvas may hold with room to spare: the engine keeps 256 and drops the rest silently.
+pub const STROKES: u64 = 240
+
+/// Paints a sketch over as many canvases as it needs, and fails `verify` if the sketch overflowed.
+/// Use this instead of `View.canvas` + `paint_sketch`.
+pub fn paint(mut v: ui.View<bloodshot.PreviewMsg>, key: str, sk: bloodshot.Sketch) {
+    if sk.dropped > 0u32 { lost(mut v, key) }
+    let part: u64 = 0
+    while part * STROKES < sk.n {
+        let from = part * STROKES
+        let to = std.num.min<u64>(from + STROKES, sk.n)
+        v.canvas("${key}_$part", ui.Size { w: 960.0, h: 540.0 }, { mut c, _ =>
+            for i in from..to {
+                let op = sk.ops[i]
+                let st = sk.styles[i]
+                match op.kind {
+                    bloodshot.SketchKind.Line => c.line(op.a, op.c, st)
+                    bloodshot.SketchKind.Bezier => c.quad_bezier(op.a, op.b, op.c, st)
+                    bloodshot.SketchKind.Arc => c.arc(op.a, op.c.x, op.b.x, op.b.y, st)
+                }
+            }
+        })
+        part += 1
+    }
+}
+
+@derive(Copy)
+pub struct LineLook {
+    pub ink: ui.Color = MUTED
+    pub width: f32 = 1.3
+    pub dashed: bool = false
+    pub arrow: bool = false
+    /// Corner radius of a bent line.
+    pub bend: f32 = 0.0
+    /// How much of the line is drawn, from its first point.
+    pub drawn: f32 = 1.0
+    pub round: bool = false
+}
+
+pub fn length(pts: [ui.canvas.Pt]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 1..pts.len { sum += ui.canvas.Pt.dist(pts[i - 1], pts[i]) }
+    sum
+}
+
+/// The point a fraction `u` of the way along `pts`.
+pub fn along(pts: [ui.canvas.Pt], u: f32) -> ui.canvas.Pt {
+    let left = length(pts) * ui.clamp01(u)
+    for i in 1..pts.len {
+        let d = ui.canvas.Pt.dist(pts[i - 1], pts[i])
+        if left <= d && d > 0.0 {
+            let k = left / d
+            return ui.canvas.Pt.new(pts[i - 1].x + (pts[i].x - pts[i - 1].x) * k, pts[i - 1].y + (pts[i].y - pts[i - 1].y) * k)
+        }
+        left -= d
+    }
+    pts[pts.len - 1]
+}
+
+/// A line through local points: a wire, an arrow, a dashed outline. Long dashed lines may need
+/// hundreds of strokes; they are split over canvases.
+pub fn Pen.line(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, pts: [ui.canvas.Pt], look: LineLook = LineLook {}) {
+    if p.blank() || pts.len < 2 || look.drawn <= 0.001 { return }
+    let q: Vec<ui.canvas.Pt> = []
+    for i in 0..pts.len { q.push(p.point(pts[i].x, pts[i].y)) }
+    let st = ui.canvas.StrokeStyle {
+        width: look.width * p.scale, ink: p.ink(look.ink), caps: if look.round { ui.CAP_ROUND } else { 0u32 }
+    }
+    let sk = bloodshot.Sketch.new()
+    let total = length(pts)
+    if look.dashed {
+        let step: f32 = 9.0
+        let n = std.num.max<u64>((total / step).to_u64(), 1)
+        let part: u64 = 0
+        for i in 0..n {
+            let a = i.to_f32() / n.to_f32()
+            if a >= look.drawn { break }
+            let b = std.num.min<f32>(a + 5.5 / step / n.to_f32(), look.drawn)
+            // A dash can turn a corner, so it is a trimmed path of its own.
+            if sk.n + pts.len * 2 > STROKES {
+                paint(mut v, "$key$part", sk)
+                sk = bloodshot.Sketch.new()
+                part += 1
+            }
+            sk.path(q, bloodshot.PathTrimOptions { fillet_radius: look.bend * p.scale, start: a, end: b }, st)
+        }
+    } else {
+        sk.path(q, bloodshot.PathTrimOptions { fillet_radius: look.bend * p.scale, end: look.drawn }, st)
+    }
+    if look.arrow {
+        // The head rides on the tip, so a line that is being drawn points where it goes.
+        let way = trace(legs(q, look.bend * p.scale))
+        let tip = along(way, look.drawn)
+        let long = length(way)
+        let back = along(way, look.drawn - std.num.min<f32>(2.0 * p.scale / std.num.max<f32>(long, 0.01), look.drawn * 0.5))
+        sk.barb(tip, std.f32.atan2(tip.y - back.y, tip.x - back.x), HEAD * p.scale * ui.clamp01(long * look.drawn / (HEAD * p.scale * 2.0)), p.ink(look.ink))
+    }
+    paint(mut v, key, sk)
+}
+
+/// Draws triangles in their place among what comes before and after them.
+/// bloodshot draws a box's triangles in every layer of the frame, and moves a box to the corner in the layers
+/// it is not in. So the box stands far to the left and its triangles as far to the right of it: right where
+/// it belongs, and off the page in every other layer.
+pub fn faces(mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, tris: Vec<ui.engine.TriInst>) {
+    if tris.len() == 0 { return }
+    let far: f32 = 20000.0
+    let all: Vec<ui.engine.TriInst> = Vec.with_capacity(tris.len())
+    for i in 0..tris.len() { all.push(ui.canvas.tri_shifted(tris[i], far, 0.0)) }
+    let g = stage.place_bleed(mut v, key, -far, 0.0, 960.0, 540.0)
+    v.tris(all)
+    v.end(move g)
+}
+
+/// A soft S from `a` to `b` that leaves and arrives level (`upright`: straight up or down), as points for
+/// `Pen.line` and `Pen.packet`. For wires that would look stiff with corners.
+pub fn curve(a: ui.canvas.Pt, b: ui.canvas.Pt, upright: bool = false) -> Vec<ui.canvas.Pt> {
+    let reach = std.num.clamp<f32>(ui.canvas.Pt.dist(a, b) * 0.4, 8.0, 160.0)
+    let (sx, sy): (f32, f32) = if upright { (0.0, if b.y < a.y { -1.0 } else { 1.0 }) } else { (if b.x < a.x { -1.0 } else { 1.0 }, 0.0) }
+    let (c, d) = (pt(a.x + sx * reach, a.y + sy * reach), pt(b.x - sx * reach, b.y - sy * reach))
+    let out: Vec<ui.canvas.Pt> = []
+    for i in 0..33 {
+        let u = i.to_f32() / 32.0
+        let w = 1.0 - u
+        let (j, k, l, m) = (w * w * w, 3.0 * w * w * u, 3.0 * w * u * u, u * u * u)
+        out.push(pt(a.x * j + c.x * k + d.x * l + b.x * m, a.y * j + c.y * k + d.y * l + b.y * m))
+    }
+    out
+}
+
+/// Small beads of light that run along a wire, for traffic that goes on and on. `amount` 0 to 1 fades them.
+/// For a message that matters use `Pen.packet`.
+pub fn Pen.flow(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, pts: [ui.canvas.Pt], ink: ui.Color = BLUE, amount: f32 = 1.0, gap: f32 = 60.0, speed: f32 = 55.0) {
+    if p.blank() || amount <= 0.004 || pts.len < 2 { return }
+    let long = length(pts)
+    let q: Vec<ui.canvas.Pt> = []
+    for i in 0..pts.len { q.push(p.point(pts[i].x, pts[i].y)) }
+    let sk = bloodshot.Sketch.new()
+    let run = bloodshot.secs(t) * speed
+    let at = run - std.f32.floor(run / gap) * gap - gap
+    while at < long {
+        // A bead fades in at one end and out at the other.
+        let a = ui.clamp01((at + 2.0) / 14.0) * ui.clamp01((long - at) / 14.0) * amount
+        if a > 0.01 {
+            for w in 0..2 {
+                sk.path(q, bloodshot.PathTrimOptions { fillet_radius: 0.0, start: ui.clamp01(at / long), end: ui.clamp01((at + 4.0) / long) }, ui.canvas.StrokeStyle { width: (if w == 0 { 6.0 } else { 1.9 }) * p.scale, ink: p.ink(bloodshot.with_alpha(ink, a * (if w == 0 { 0.12 } else { 0.9 }))), caps: ui.CAP_ROUND })
+            }
+        }
+        at += gap
+    }
+    paint(mut v, key, sk)
+}
+
+/// A wire that snaps in the middle: both halves shrink back to their ends as `broken` goes from 0 to 1.
+pub fn Pen.snapped(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, pts: [ui.canvas.Pt], broken: f32, look: LineLook = LineLook {}) {
+    if broken <= 0.001 { p.line(mut v, key, pts, look); return }
+    let keep = 0.5 * std.f32.pow(1.0 - ui.clamp01(broken), 1.5)
+    let ink = bloodshot.mix_color(look.ink, RED, ui.clamp01(broken * 3.0))
+    let back: Vec<ui.canvas.Pt> = []
+    for i in 0..pts.len { back.push(pts[pts.len - 1 - i]) }
+    let half_look = LineLook { ink, drawn: keep, arrow: false, ..look }
+    p.faded(1.0 - 0.65 * broken).line(mut v, "${key}_a", pts, half_look)
+    p.faded(1.0 - 0.65 * broken).line(mut v, "${key}_b", back, half_look)
+}
+
+/// Length of an arrow's head.
+priv const HEAD: f32 = 6.8
+
+/// A filled head with swept-back wings: strokes side by side from the point to its notched back.
+priv fn bloodshot.Sketch.barb(mut sk: bloodshot.Sketch, tip: ui.canvas.Pt, dir: f32, size: f32, ink: ui.Color) {
+    if size <= 0.05 { return }
+    let (c, s) = (std.f32.cos(dir), std.f32.sin(dir))
+    for i in 0..9 {
+        let side = (i.to_f32() - 4.0) / 4.0
+        let (back, off) = (size * (0.72 + 0.28 * side.abs()), size * 0.4 * side)
+        sk.line(ui.canvas.Pt.new(tip.x - c * size * 0.06, tip.y - s * size * 0.06), ui.canvas.Pt.new(tip.x - c * back - s * off, tip.y - s * back + c * off), ui.canvas.StrokeStyle { width: size * 0.13, ink })
+    }
+}
+
+/// A pane with edges that cut: what is drawn through `pen` shows only inside it. For rows that scroll and
+/// digits that roll. Words, boxes and lines only; light does not pass its edge. Finish it with `Cut.close`.
+pub struct Cut { pub pen: Pen, priv place: ui.Group, priv body: ui.Group }
+
+pub fn Pen.cut(p: Pen, mut v: ui.View<bloodshot.PreviewMsg>, key: str, r: ui.Rect) -> Cut {
+    let q = p.rect(r)
+    let place = bloodshot.place(mut v, "${key}_at", q.x, q.y, q.w, q.h)
+    let body = v.open_stack(key, ui.Box { style: v.style(ui.Style { clip_children: true }), w: ui.Sizing.Fixed { pt: q.w }, h: ui.Sizing.Fixed { pt: q.h } })
+    Cut { pen: Pen { x: p.x - q.x, y: p.y - q.y, moving: true, ..p }, place, body }
+}
+
+pub fn Cut.close(move c: Cut, mut v: ui.View<bloodshot.PreviewMsg>) {
+    v.end(move c.body)
+    v.end(move c.place)
+}
+
+pub fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+test "explain: along walks a bent line by distance" {
+    let pts = [pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 30.0)]
+    let m = along(pts, 0.5)
+    assert length(pts) == 40.0 && m.x == 10.0 && (m.y - 10.0).abs() < 0.001
+    assert along(pts, 1.0).y == 30.0
+}
+
+test "explain: a grown pen keeps its center still" {
+    let p = Pen { x: 5.0, y: 7.0, scale: 2.0 }.grown(1.5, 10.0, 20.0)
+    assert p.scale == 3.0 && p.point(10.0, 20.0).x == 25.0 && p.point(10.0, 20.0).y == 47.0
+}

@@ -1,0 +1,402 @@
+/// Lists and panes: checks that run, a terminal, files that changed, data as a tree, a chat, calls between
+/// parties over time. Each is data with times in it, built once with the film, and draws itself at any `t`.
+/// The layouts are psychopomp's.
+namespace explain
+
+/// One step of a checklist. Before `spin.at` it waits, then it runs, and ends as `spin.end` says.
+pub struct Check { pub name: str, pub spin: Spin, pub note: str = "" }
+
+/// Steps that run one after another or side by side, on a card with a count. `y` is the card's top.
+pub struct Checklist {
+    pub x: f32
+    pub y: f32
+    pub w: f32 = 380.0
+    pub title: str = "checks"
+    pub items: Vec<Check>
+    pub size: f32 = 14.0
+    /// When the card comes in; its rows follow one after another. 0: it is there.
+    pub at: u64 = 0
+}
+
+pub fn Checklist.height(c: Checklist) -> f32 { c.size * 2.0 * (c.items.len().to_f32() + 1.0) + c.size * 1.6 }
+
+/// The middle of row `i`, to tie a callout or a wire to it.
+pub fn Checklist.row(c: Checklist, i: u64) -> f32 { c.y + c.size * (4.1 + 2.0 * i.to_f32()) }
+
+/// When every step has its mark.
+pub fn Checklist.done(c: Checklist) -> u64 {
+    let last: u64 = 0
+    for i in 0..c.items.len() { last = std.num.max<u64>(last, c.items[i].spin.drawn()) }
+    last
+}
+
+pub fn Pen.checklist(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, c: Checklist) {
+    let come = if c.at == 0 { 1.0 } else { show(t, c.at, 400) }
+    let q = p.faded(come)
+    if q.blank() { return }
+    let pad = c.size * 0.95
+    q.box(mut stage, mut v, key, ui.Rect.new(c.x, c.y, c.w, c.height()), BoxLook { fill: PANEL, rim: FAINT, radius: 8.0 })
+    let head = c.y + c.size * 1.45
+    let _ = q.text(mut stage, mut v, "${key}_t", c.title, c.x + pad, head, c.size * 0.82, QUIET)
+    let (won, bad) = (0.0f32, false)
+    for i in 0..c.items.len() {
+        let k = c.items[i].spin
+        if k.done >= NEVER { continue }
+        if k.end != End.Bad { won += glide(t, k.drawn(), 300) } else if t >= k.drawn() { bad = true }
+    }
+    let small = c.size * 0.82
+    let of = "/${c.items.len()}"
+    let _ = q.number(mut stage, mut v, "${key}_n", won, Num { x: c.x + c.w - pad - wide(of, small), y: head, size: small, align: Align.Right, ink: if bad { RED } else if won + 0.01 >= c.items.len().to_f32() { GREEN } else { PAPER } })
+    let _ = q.text(mut stage, mut v, "${key}_o", of, c.x + c.w - pad, head, small, QUIET, Align.Right)
+    q.line(mut v, "${key}_r", [pt(c.x + pad, c.y + c.size * 2.35), pt(c.x + c.w - pad, c.y + c.size * 2.35)], LineLook { ink: FAINT, width: 0.6 })
+    let mark = c.x + pad + c.size * 0.5
+    for i in 0..c.items.len() {
+        let it = c.items[i]
+        let y = c.row(i)
+        let r = q.faded(if c.at == 0 { 1.0 } else { show(t, c.at + bloodshot.ms(180 + 70 * i), 350) })
+        let run = glide(t, it.spin.at, 250)
+        let skip = if it.spin.done < NEVER && it.spin.end == End.Skip { glide(t, it.spin.done, 300) } else { 0.0 }
+        let ended = if it.spin.done < NEVER { glide(t, it.spin.drawn(), 300) } else { 0.0 }
+        r.spinner(mut v, "${key}_m$i", t, mark, y, it.spin, c.size * 0.9)
+        if i + 1 < c.items.len() {
+            let ink = if it.spin.end == End.Good { GREEN } else if it.spin.end == End.Bad { RED } else { QUIET }
+            r.line(mut v, "${key}_w$i", [pt(mark, y + c.size * 0.55), pt(mark, y + c.size * 1.45)], LineLook { ink: FAINT, width: 1.0 })
+            r.line(mut v, "${key}_g$i", [pt(mark, y + c.size * 0.55), pt(mark, y + c.size * 1.45)], LineLook { ink, width: 1.0, drawn: ended })
+        }
+        let x = c.x + pad + c.size * 1.65
+        let _ = r.text(mut stage, mut v, "${key}_i$i", it.name, x, y, c.size, bloodshot.mix_color(bloodshot.mix_color(QUIET, PAPER, run), QUIET, skip))
+        r.line(mut v, "${key}_x$i", [pt(x - 3.0, y + 0.5), pt(x + wide(it.name, c.size) + 3.0, y + 0.5)], LineLook { ink: QUIET, width: 0.9, drawn: skip })
+        let _ = r.faded(ended).text(mut stage, mut v, "${key}_e$i", it.note, c.x + c.w - pad, y, c.size * 0.88, QUIET, Align.Right)
+    }
+}
+
+/// One line of a terminal. `Typed` is a command, typed out after the prompt; `Out` is what a program says;
+/// `Task` is a line with a spinner that ends in a mark.
+pub enum TermLine {
+    Typed { at: u64, text: str }
+    Out { at: u64, parts: Vec<Part> }
+    Task { spin: Spin, parts: Vec<Part> }
+}
+
+/// A terminal window. Old lines scroll away when it is full.
+pub struct Terminal {
+    pub rect: ui.Rect
+    pub title: str = "zsh"
+    pub prompt: str = "~/code"
+    pub lines: Vec<TermLine>
+    pub size: f32 = 11.5
+    pub cps: f32 = 22.0
+}
+
+priv fn TermLine.at(l: TermLine) -> u64 {
+    match l { TermLine.Typed { at, text: _ } => at, TermLine.Out { at, parts: _ } => at, TermLine.Task { spin, parts: _ } => spin.at }
+}
+
+/// The bar of a window as a desktop has it: three lights and a quiet title.
+pub fn Pen.app_window(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, r: ui.Rect, title: str) {
+    p.box(mut stage, mut v, key, r, BoxLook { fill: PANEL, rim: FAINT, radius: 7.0 })
+    p.box(mut stage, mut v, "${key}_bar", ui.Rect.new(r.x + 0.5, r.y + 0.5, r.w - 1.0, 21.5), BoxLook { fill: ui.Color.srgb(18u8, 18u8, 19u8, 1.0), width: 0.0, radius: 6.5 })
+    p.box(mut stage, mut v, "${key}_sq", ui.Rect.new(r.x + 0.5, r.y + 14.0, r.w - 1.0, 8.0), BoxLook { fill: ui.Color.srgb(18u8, 18u8, 19u8, 1.0), width: 0.0, radius: 0.0 })
+    p.line(mut v, "${key}_rule", [pt(r.x + 0.5, r.y + 22.0), pt(r.x + r.w - 0.5, r.y + 22.0)], LineLook { ink: FAINT, width: 0.6 })
+    let inks = [ui.Color.srgb(188u8, 84u8, 88u8, 1.0), ui.Color.srgb(190u8, 152u8, 92u8, 1.0), ui.Color.srgb(98u8, 172u8, 118u8, 1.0)]
+    for i in 0..3 { p.box(mut stage, mut v, "${key}_l$i", ui.Rect.new(r.x + 8.0 + 10.0 * i.to_f32(), r.y + 8.0, 6.0, 6.0), BoxLook { fill: inks[i], width: 0.0, radius: 3.0 }) }
+    let _ = p.text(mut stage, mut v, "${key}_t", title, r.x + r.w * 0.5, r.y + 11.0, 8.5, QUIET, Align.Center)
+}
+
+pub fn Pen.terminal(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, w: Terminal) {
+    if p.blank() { return }
+    p.app_window(mut stage, mut v, key, w.rect, w.title)
+    let row = w.size * 1.52
+    let room = ((w.rect.h - 36.0) / row).to_u64()
+    let g = p.cut(mut v, "${key}_pane", ui.Rect.new(w.rect.x + 1.0, w.rect.y + 23.0, w.rect.w - 2.0, w.rect.h - 30.0))
+    // How far it has scrolled: one row, softly, for each line past the last that fits.
+    let up: f32 = 0.0
+    for i in 0..w.lines.len() { if i >= room { up += glide(t, w.lines[i].at(), 160) } }
+    let left = w.rect.x + 15.0
+    let last: u64 = 0
+    for i in 0..w.lines.len() { if t >= w.lines[i].at() { last = i } }
+    for i in 0..w.lines.len() {
+        let at = w.lines[i].at()
+        let y = w.rect.y + 34.0 + row * (i.to_f32() - up)
+        if t < at || y < w.rect.y || y > w.rect.y + w.rect.h { continue }
+        // A line fades as it scrolls out at the top.
+        let q = g.pen.faded(show(t, at, 120) * ui.clamp01((y - w.rect.y - 23.0) / 9.0))
+        match w.lines[i] {
+            TermLine.Typed { at: _, text } => {
+                let x = q.text(mut stage, mut v, "${key}_${i}p", w.prompt, left, y, w.size, BLUE)
+                x = q.text(mut stage, mut v, "${key}_${i}q", " ❯ ", x, y, w.size, GREEN)
+                let begin = at + bloodshot.ms(250)
+                x = q.faded(show(t, begin, 90)).text(mut stage, mut v, "${key}_${i}t", typed(text, t, begin, w.cps), x, y, w.size, PAPER)
+                // The block stands on the last command, and blinks once it rests.
+                let done = begin + (chars(text) / w.cps * 1_000_000_000.0).to_u64()
+                let beat = if t < done + bloodshot.ms(530) { 0.0 } else { ((t - done - bloodshot.ms(530)) % bloodshot.ms(1060)).to_f32() / 1_000_000.0 }
+                let lit = 1.0 - soft(beat / 90.0) * (1.0 - soft((beat - 530.0) / 90.0))
+                let gone = if i + 1 < w.lines.len() { show(t, w.lines[i + 1].at(), 120) } else { 0.0 }
+                if gone < 1.0 { q.faded(lit * (1.0 - gone)).box(mut stage, mut v, "${key}_caret", ui.Rect.new(x + 0.5, y - w.size * 0.58, w.size * EM, w.size * 1.16), BoxLook { fill: ui.Color.srgb(214u8, 214u8, 210u8, 1.0), width: 0.0, radius: 0.0 }) }
+            }
+            TermLine.Out { at: _, parts } => { let _ = q.parts(mut stage, mut v, "${key}_${i}o", parts, left, y, w.size) }
+            TermLine.Task { spin, parts } => {
+                q.spinner(mut v, "${key}_${i}m", t, left + w.size * 0.45, y, spin, w.size * 0.95)
+                let _ = q.parts(mut stage, mut v, "${key}_${i}o", parts, left + EM * w.size * 2.0, y, w.size)
+            }
+        }
+    }
+    (move g).close(mut v)
+}
+
+/// What a change did to a file.
+@derive(Copy, Eq)
+pub enum Did { Added, Changed, Deleted, Renamed }
+pub struct FileRow { pub path: str, pub did: Did = Did.Changed, pub plus: u64 = 0, pub minus: u64 = 0 }
+
+/// The files of a pull request. `light` puts one row forward, and the others step back.
+pub struct ChangedFiles {
+    pub rect: ui.Rect
+    pub title: str
+    pub files: Vec<FileRow>
+    pub size: f32 = 11.0
+    pub at: u64 = 0
+    /// When a row is lit, and which one; `NONE` lights all again.
+    pub light: Vec<(u64, u64)> = []
+}
+
+pub fn ChangedFiles.row(c: ChangedFiles, i: u64) -> f32 { c.rect.y + 65.0 + 22.5 * i.to_f32() }
+
+pub fn Pen.changed_files(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, c: ChangedFiles) {
+    if p.blank() { return }
+    p.app_window(mut stage, mut v, key, c.rect, c.title)
+    let (x, right) = (c.rect.x + 12.0, c.rect.x + c.rect.w - 12.0)
+    let head = c.rect.y + 38.0
+    let end = p.text(mut stage, mut v, "${key}_h", "Files changed", x, head, c.size, PAPER)
+    p.box(mut stage, mut v, "${key}_c", ui.Rect.new(end + 5.0, head - 8.0, 17.0, 16.0), BoxLook { fill: ui.Color.srgb(20u8, 20u8, 21u8, 1.0), rim: FAINT, radius: 8.0 })
+    let _ = p.text(mut stage, mut v, "${key}_k", "${c.files.len()}", end + 13.5, head, 9.0, PAPER, Align.Center)
+    p.line(mut v, "${key}_hr", [pt(c.rect.x + 0.5, c.rect.y + 53.5), pt(c.rect.x + c.rect.w - 0.5, c.rect.y + 53.5)], LineLook { ink: FAINT, width: 0.6 })
+    let (plus, minus) = (0.0f32, 0.0f32)
+    let sk = bloodshot.Sketch.new()
+    for i in 0..c.files.len() {
+        let f = c.files[i]
+        let come = if c.at == 0 { 1.0 } else { show(t, c.at + bloodshot.ms(60 * i), 320) }
+        plus += f.plus.to_f32() * come
+        minus += f.minus.to_f32() * come
+        let y = c.row(i)
+        let lit = lit_row(t, c.light, i)
+        let q = p.faded(come * (0.16 + 0.84 * std.num.max<f32>(lit.0, lit.1)))
+        if lit.0 > 0.01 {
+            let r = p.faded(lit.0)
+            r.box(mut stage, mut v, "${key}_b$i", ui.Rect.new(x - 6.0, y - 10.0, right - x + 12.0, 20.0), BoxLook { fill: ui.Color.srgb(33u8, 29u8, 25u8, 1.0), width: 0.0, radius: 3.0 })
+            r.box(mut stage, mut v, "${key}_e$i", ui.Rect.new(x - 6.0, y - 10.0, 1.6, 20.0), BoxLook { fill: AMBER, width: 0.0, radius: 0.0 })
+        }
+        let (letter, ink) = match f.did { Did.Added => ("A", GREEN), Did.Changed => ("M", YELLOW), Did.Deleted => ("D", RED), Did.Renamed => ("R", BLUE) }
+        q.box(mut stage, mut v, "${key}_s$i", ui.Rect.new(x, y - 6.0, 12.0, 12.0), BoxLook { fill: bloodshot.mix_color(PANEL, ink, 0.08), rim: bloodshot.mix_color(PANEL, ink, 0.35), width: 0.7, radius: 2.0 })
+        let _ = q.text(mut stage, mut v, "${key}_l$i", letter, x + 6.0, y, 8.0, bloodshot.mix_color(ink, WHITE, 0.18), Align.Center)
+        // The folder is quieter than the name.
+        let cut: u64 = 0
+        for k in 0..f.path.len { if f.path.byte(k) == '/' { cut = k + 1 } }
+        let at = q.text(mut stage, mut v, "${key}_d$i", f.path[0..cut], x + 20.0, y, c.size, QUIET)
+        let _ = q.text(mut stage, mut v, "${key}_f$i", f.path[cut..f.path.len], at, y, c.size, PAPER)
+        if f.plus > 0 { let _ = q.text(mut stage, mut v, "${key}_p$i", "+${f.plus}", right - 69.0, y, c.size, GREEN, Align.Right) }
+        if f.minus > 0 { let _ = q.text(mut stage, mut v, "${key}_n$i", "-${f.minus}", right - 43.0, y, c.size, RED, Align.Right) }
+        q.stat(mut sk, right - 33.0, y, f.plus.to_f32(), f.minus.to_f32())
+        if i + 1 < c.files.len() { p.faded(come).line(mut v, "${key}_r$i", [pt(x, y + 11.25), pt(right, y + 11.25)], LineLook { ink: ui.Color.srgb(28u8, 28u8, 29u8, 1.0), width: 0.6 }) }
+    }
+    let _ = p.number(mut stage, mut v, "${key}_sp", plus, Num { x: right - 69.0, y: head, size: c.size, align: Align.Right, before: "+", ink: GREEN, quiet: GREEN })
+    let _ = p.number(mut stage, mut v, "${key}_sm", minus, Num { x: right - 43.0, y: head, size: c.size, align: Align.Right, before: "-", ink: RED, quiet: RED })
+    p.stat(mut sk, right - 33.0, head, plus, minus)
+    paint(mut v, "${key}_stat", sk)
+}
+
+/// Five small squares: the share of lines added and deleted.
+priv fn Pen.stat(p: Pen, mut sk: bloodshot.Sketch, x: f32, y: f32, plus: f32, minus: f32) {
+    let all = plus + minus
+    let green = if all <= 0.0 { 0u64 } else if minus <= 0.0 { 5u64 } else if plus <= 0.0 { 0u64 } else { std.num.clamp<f32>(5.0 * plus / all + 0.5, 1.0, 4.0).to_u64() }
+    for i in 0..5 {
+        let at = x + 7.0 * i.to_f32()
+        sk.line(p.point(at, y), p.point(at + 5.0, y), ui.canvas.StrokeStyle { width: 5.0 * p.scale, ink: p.ink(if all <= 0.0 { FAINT } else if i < green { GREEN } else { RED }) })
+    }
+}
+
+/// No row in particular.
+pub const ALL_ROWS: u64 = 1_000_000
+
+/// How far row `i` is singled out, and how much it shows while no row is.
+priv fn lit_row(t: u64, light: Vec<(u64, u64)>, i: u64) -> (f32, f32) {
+    let (one, all) = (0.0f32, 1.0f32)
+    for k in 0..light.len() {
+        let u = glide(t, light[k].0, 300)
+        one += ((if light[k].1 == i { 1.0 } else { 0.0 }) - one) * u
+        all += ((if light[k].1 == ALL_ROWS { 1.0 } else { 0.0 }) - all) * u
+    }
+    (one, all)
+}
+
+/// Data as a tree: one row per line, indented by `depth`. A row with `fold` closes over the deeper rows after
+/// it from the time given.
+pub struct TreeRow { pub depth: u64, pub key: str, pub value: str = "", pub ink: ui.Color = AMBER, pub shut: Vec<(u64, bool)> = [] }
+
+pub struct Tree {
+    pub x: f32
+    pub y: f32
+    pub rows: Vec<TreeRow>
+    pub size: f32 = 11.5
+    pub at: u64 = 0
+    pub light: Vec<(u64, u64)> = []
+    pub w: f32 = 360.0
+}
+
+/// 0 open, 1 shut.
+priv fn TreeRow.folded(r: TreeRow, t: u64) -> f32 {
+    let x: f32 = 0.0
+    for i in 0..r.shut.len() { x += ((if r.shut[i].1 { 1.0 } else { 0.0 }) - x) * (if r.shut[i].0 == 0 { 1.0 } else { glide(t, r.shut[i].0, 380) }) }
+    x
+}
+
+pub fn Pen.tree(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, c: Tree) {
+    if p.blank() { return }
+    let row = c.size * 1.55
+    let step = c.size * 1.45
+    let y = c.y
+    // How open the rows at each depth are: a row shows as far as all above it are open.
+    let open: Vec<f32> = [1.0]
+    let top: Vec<f32> = [c.y]
+    for i in 0..c.rows.len() {
+        let r = c.rows[i]
+        let d = std.num.min<u64>(r.depth, open.len() - 1)
+        let here = open[d]
+        let next = i + 1 < c.rows.len() && c.rows[i + 1].depth > r.depth
+        open.truncate(d + 1)
+        top.truncate(d + 1)
+        let shut = r.folded(t)
+        open.push(here * (1.0 - shut))
+        let come = if c.at == 0 { 1.0 } else { show(t, c.at + bloodshot.ms(35 * i), 300) }
+        let x = c.x + step * d.to_f32()
+        if here > 0.01 {
+            let q = p.faded(come * here * here)
+            let lit = lit_row(t, c.light, i)
+            if lit.0 > 0.01 {
+                q.faded(lit.0).box(mut stage, mut v, "${key}_b$i", ui.Rect.new(c.x - 14.0, y - row * 0.5, c.w, row), BoxLook { fill: ui.Color.srgb(33u8, 27u8, 21u8, 1.0), width: 0.0, radius: 0.0 })
+                q.faded(lit.0).box(mut stage, mut v, "${key}_e$i", ui.Rect.new(c.x - 14.0, y - row * 0.5, 1.5, row), BoxLook { fill: AMBER, width: 0.0, radius: 0.0 })
+            }
+            if next {
+                // An arrow that turns as the row folds.
+                let a = 1.5707964 * (1.0 - shut)
+                let (cx, cy, s) = (x - c.size * 0.72, y, c.size * 0.2)
+                let (ca, sa) = (std.f32.cos(a), std.f32.sin(a))
+                let turn = [pt(cx - s * 0.6 * ca + s * sa, cy - s * 0.6 * sa - s * ca), pt(cx + s * 0.6 * ca, cy + s * 0.6 * sa), pt(cx - s * 0.6 * ca - s * sa, cy - s * 0.6 * sa + s * ca)]
+                q.line(mut v, "${key}_a$i", turn, LineLook { ink: QUIET, width: 1.0, round: true })
+            }
+            let at = q.text(mut stage, mut v, "${key}_k$i", r.key, x, y, c.size, if next { PAPER } else { ui.Color.srgb(205u8, 206u8, 206u8, 1.0) })
+            if r.value.len > 0 { let _ = q.text(mut stage, mut v, "${key}_v$i", r.value, at + EM * c.size, y, c.size, r.ink) }
+            if next && shut > 0.01 { let _ = q.faded(shut).text(mut stage, mut v, "${key}_m$i", "…", at + EM * c.size, y, c.size, QUIET) }
+        }
+        y += row * here
+    }
+}
+
+/// A message in a chat. `me` is on the right, in color. `typing_ms` shows three dots before it.
+pub struct Message { pub at: u64, pub who: str, pub text: Vec<str>, pub me: bool = false, pub typing_ms: u64 = 700 }
+
+/// A thread that grows from the bottom. The newest message pushes the others up.
+pub struct Chat { pub rect: ui.Rect, pub title: str, pub messages: Vec<Message>, pub size: f32 = 11.5 }
+
+pub fn Pen.chat(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, c: Chat) {
+    if p.blank() { return }
+    let r = c.rect
+    p.box(mut stage, mut v, key, r, BoxLook { fill: PANEL, rim: FAINT, radius: 9.0 })
+    let _ = p.text(mut stage, mut v, "${key}_t", c.title, r.x + r.w * 0.5, r.y + 15.0, 11.5, PAPER, Align.Center)
+    p.line(mut v, "${key}_r", [pt(r.x + 0.5, r.y + 30.0), pt(r.x + r.w - 0.5, r.y + 30.0)], LineLook { ink: FAINT, width: 0.6 })
+    let g = p.cut(mut v, "${key}_pane", ui.Rect.new(r.x + 1.0, r.y + 31.0, r.w - 2.0, r.h - 38.0))
+    let line = c.size * 1.45
+    // From the last message up.
+    let y = r.y + r.h - 14.0
+    for k in 0..c.messages.len() {
+        let i = c.messages.len() - 1 - k
+        let m = c.messages[i]
+        let first = m.at - std.num.min<u64>(m.at, bloodshot.ms(m.typing_ms))
+        let room = glide(t, first, 260)
+        if room <= 0.0 { continue }
+        let said = if m.typing_ms == 0 { room } else { glide(t, m.at, 220) }
+        let same = i > 0 && c.messages[i - 1].who == m.who
+        let w: f32 = 0.0
+        for j in 0..m.text.len() { w = std.num.max<f32>(w, wide(m.text[j], c.size)) }
+        let n = m.text.len().to_f32()
+        let tall = c.size * 1.15 + line * (1.0 + (n - 1.0) * said)
+        let long = 34.0 + (w + 20.0 - 34.0) * said
+        y -= tall * room
+        let x = if m.me { r.x + r.w - 14.0 - long } else { r.x + 40.0 }
+        let q = g.pen.faded(room)
+        let fill = if m.me { ui.Color.srgb(48u8, 96u8, 178u8, 1.0) } else { ui.Color.srgb(33u8, 34u8, 37u8, 1.0) }
+        q.box(mut stage, mut v, "${key}_b$i", ui.Rect.new(x, y, long, tall), BoxLook { fill, width: 0.0, radius: std.num.min<f32>(tall * 0.5, 11.0) })
+        if !m.me && !same {
+            q.box(mut stage, mut v, "${key}_a$i", ui.Rect.new(r.x + 14.0, y + 1.0, 19.0, 19.0), BoxLook { fill: ui.Color.srgb(48u8, 104u8, 72u8, 1.0), width: 0.0, radius: 9.5 })
+            let _ = q.text(mut stage, mut v, "${key}_w$i", m.who[0..1], r.x + 23.5, y + 10.5, 9.5, PAPER, Align.Center)
+        }
+        if said < 1.0 {
+            for d in 0..3 {
+                let beat = std.f32.sin(bloodshot.secs(t) * 7.0 - 0.9 * d.to_f32())
+                q.faded((1.0 - said) * (0.45 + 0.35 * std.num.max<f32>(beat, 0.0))).box(mut stage, mut v, "${key}_d$i$d", ui.Rect.new(x + 9.5 + 6.0 * d.to_f32(), y + tall * 0.5 - 1.75, 3.5, 3.5), BoxLook { fill: PAPER, width: 0.0, radius: 1.75 })
+            }
+        }
+        for j in 0..m.text.len() { let _ = q.faded(soft((said - 0.4) / 0.6)).text(mut stage, mut v, "${key}_m${i}_$j", m.text[j], x + 10.0, y + c.size * 0.575 + line * (j.to_f32() + 0.5), c.size, PAPER) }
+        y -= (if same { 3.0 } else { 9.0 }) * room
+    }
+    (move g).close(mut v)
+}
+
+/// A call from one party to another, by their places. `dashed` is an answer; `to` the same as `from` is work
+/// a party does itself. `lost` ends in a cross on the way.
+pub struct Call { pub at: u64, pub from: u64, pub to: u64, pub text: str, pub ink: ui.Color = PAPER, pub dashed: bool = false, pub lost: bool = false }
+
+/// Parties side by side and what they say to each other, down the page in order.
+pub struct Sequence { pub x: f32, pub y: f32, pub w: f32, pub names: Vec<str>, pub calls: Vec<Call>, pub row: f32 = 34.0, pub size: f32 = 11.5, pub at: u64 = 0 }
+
+pub fn Sequence.column(s: Sequence, i: u64) -> f32 { s.x + s.w * (i.to_f32() + 0.5) / s.names.len().to_f32() }
+pub fn Sequence.line(s: Sequence, i: u64) -> f32 { s.y + 58.0 + s.row * i.to_f32() }
+
+pub fn Pen.sequence(p: Pen, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>, key: str, t: u64, s: Sequence) {
+    if p.blank() { return }
+    let foot = s.line(s.calls.len()) - s.row * 0.4
+    for i in 0..s.names.len() {
+        let come = if s.at == 0 { 1.0 } else { show(t, s.at + bloodshot.ms(110 * i), 350) }
+        let x = s.column(i)
+        let q = p.faded(come)
+        q.line(mut v, "${key}_v$i", [pt(x, s.y + 26.0), pt(x, foot)], LineLook { ink: ui.Color.srgb(72u8, 73u8, 74u8, 1.0), width: 0.9, dashed: true, drawn: if s.at == 0 { 1.0 } else { glide(t, s.at + bloodshot.ms(200 + 110 * i), 700) } })
+        q.card(mut stage, mut v, "${key}_c$i", Card { rect: ui.Rect.new(x - 54.0, s.y, 108.0, 26.0), title: s.names[i].clone(), size: s.size })
+    }
+    for i in 0..s.calls.len() {
+        let c = s.calls[i]
+        if t <= c.at { continue }
+        let y = s.line(i)
+        let (a, b) = (s.column(c.from), s.column(c.to))
+        let q = p.faded(show(t, c.at, 200))
+        let word = p.faded(show(t, c.at + bloodshot.ms(180), 300))
+        let look = LineLook { ink: c.ink, width: 1.2, dashed: c.dashed, arrow: !c.lost, drawn: draw_on(t, c.at, 420) }
+        if c.from == c.to {
+            q.line(mut v, "${key}_l$i", [pt(a, y - 6.0), pt(a + 26.0, y - 6.0), pt(a + 26.0, y + 7.0), pt(a + 3.0, y + 7.0)], LineLook { bend: 4.0, ..look })
+            let _ = word.text(mut stage, mut v, "${key}_t$i", c.text, a + 34.0, y, s.size * 0.92, c.ink)
+            continue
+        }
+        let way: f32 = if b > a { 1.0 } else { -1.0 }
+        let end = if c.lost { a + (b - a) * 0.62 } else { b - way * 2.0 }
+        q.line(mut v, "${key}_l$i", [pt(a + way * 2.0, y), pt(end, y)], look)
+        if c.lost {
+            let k = 4.0 * show(t, c.at + bloodshot.ms(400), 200)
+            q.line(mut v, "${key}_x$i", [pt(end - k, y - k), pt(end + k, y + k)], LineLook { ink: RED, width: 1.5 })
+            q.line(mut v, "${key}_y$i", [pt(end - k, y + k), pt(end + k, y - k)], LineLook { ink: RED, width: 1.5 })
+        }
+        let _ = word.text(mut stage, mut v, "${key}_t$i", c.text, (a + (if c.lost { end } else { b })) * 0.5, y - s.size * 0.85, s.size * 0.92, c.ink, Align.Center)
+    }
+}
+
+test "explain: a checklist is done when its last mark stands" {
+    let c = Checklist { x: 0.0, y: 0.0, items: [
+        Check { name: "a", spin: Spin { at: bloodshot.ms(100), done: bloodshot.ms(900) } }
+        Check { name: "b", spin: Spin { at: bloodshot.ms(100), done: bloodshot.ms(2000), end: End.Skip } }
+    ] }
+    assert c.done() == bloodshot.ms(2260)
+}
+
+test "explain: one lit row dims the others, and lighting all brings them back" {
+    let light: Vec<(u64, u64)> = [(bloodshot.ms(1000), 2), (bloodshot.ms(3000), ALL_ROWS)]
+    assert lit_row(0, light, 2).1 == 1.0 && lit_row(bloodshot.ms(2000), light, 2).0 == 1.0 && lit_row(bloodshot.ms(2000), light, 1).1 == 0.0
+    assert lit_row(bloodshot.ms(4000), light, 1).1 == 1.0 && lit_row(bloodshot.ms(4000), light, 2).0 == 0.0
+}
